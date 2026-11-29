@@ -914,6 +914,22 @@ body {
   font-weight: 600;
   color: #ffffff;
 }
+.voice-card-meta-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.voice-engine-badge {
+  font-family: var(--font-mono);
+  font-size: 0.56rem;
+  color: #fde68a;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.30);
+  white-space: nowrap;
+}
 .voice-card-meta {
   font-family: var(--font-mono);
   font-size: 0.60rem;

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import ctypes
+import io
 import logging
 import os
 import re
@@ -19,6 +20,7 @@ import tempfile
 import threading
 import time
 import uuid
+import wave
 from pathlib import Path
 from typing import Any
 
@@ -36,29 +38,82 @@ except ImportError:
     edge_tts = None
 
 try:
+    from piper import PiperVoice, SynthesisConfig  # type: ignore
+    from piper.download_voices import download_voice as piper_download_voice  # type: ignore
+except ImportError:
+    PiperVoice = None
+    SynthesisConfig = None
+    piper_download_voice = None
+
+try:
     import pyttsx3  # type: ignore
 except ImportError:
     pyttsx3 = None
 
 
 FEATURED_NEURAL_VOICES: list[dict[str, Any]] = [
-    {"id": "en-IN-PrabhatNeural", "name": "Prabhat", "gender": "Male", "locale": "en-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "style": "Warm, clear Indian English male", "sample": "Hey there! I'm J.A.R.V.I.S. — how does this Indian male voice sound to you?"},
-    {"id": "hi-IN-MadhurNeural", "name": "Madhur", "gender": "Male", "locale": "hi-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "style": "Natural Hindi & Hinglish male", "sample": "नमस्ते भाई! सब बढ़िया चल रहा है — ये आवाज़ कैसी लग रही है?"},
-    {"id": "hi-IN-SwaraNeural", "name": "Swara", "gender": "Female", "locale": "hi-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "style": "Expressive Hindi & Hinglish female", "sample": "नमस्ते! मैं जार्विस हूँ — बताइए, आज मैं आपकी क्या मदद कर सकती हूँ?"},
-    {"id": "en-IN-NeerjaExpressiveNeural", "name": "Neerja Expressive", "gender": "Female", "locale": "en-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "style": "Expressive, warm Indian English female", "sample": "Hey there! Everything is ready — how does this voice feel?"},
-    {"id": "en-GB-RyanNeural", "name": "Ryan", "gender": "Male", "locale": "en-GB", "accent": "British", "flag": "🇬🇧", "featured": True, "style": "Classic J.A.R.V.I.S. poised British male", "sample": "Good evening. All systems are online and ready whenever you are."},
-    {"id": "en-GB-ThomasNeural", "name": "Thomas", "gender": "Male", "locale": "en-GB", "accent": "British", "flag": "🇬🇧", "featured": True, "style": "Crisp, refined British male", "sample": "Right away! Everything looks sharp and ready for your next command."},
-    {"id": "en-GB-SoniaNeural", "name": "Sonia", "gender": "Female", "locale": "en-GB", "accent": "British", "flag": "🇬🇧", "featured": True, "style": "Articulate British female (F.R.I.D.A.Y. vibe)", "sample": "All systems nominal. Tell me what we are building today."},
-    {"id": "en-US-AndrewMultilingualNeural", "name": "Andrew", "gender": "Male", "locale": "en-US", "accent": "American", "flag": "🇺🇸", "featured": True, "style": "Warm, confident, natural American male", "sample": "Hey! Good to see you — how is your day going so far?"},
-    {"id": "en-US-BrianMultilingualNeural", "name": "Brian", "gender": "Male", "locale": "en-US", "accent": "American", "flag": "🇺🇸", "featured": True, "style": "Approachable, casual, friendly male", "sample": "Hey there! Sounds like a busy day — want to unwind or build something cool?"},
-    {"id": "en-US-ChristopherNeural", "name": "Christopher", "gender": "Male", "locale": "en-US", "accent": "American", "flag": "🇺🇸", "featured": True, "style": "Deep, grounded, authoritative studio male", "sample": "Standing by. Give me the word and I will handle it right away."},
-    {"id": "en-US-GuyNeural", "name": "Guy", "gender": "Male", "locale": "en-US", "accent": "American", "flag": "🇺🇸", "featured": True, "style": "Upbeat, expressive American male", "sample": "Hey! Love the energy today — what are we working on?"},
-    {"id": "en-US-SteffanNeural", "name": "Steffan", "gender": "Male", "locale": "en-US", "accent": "American", "flag": "🇺🇸", "featured": True, "style": "Smooth, modern analytical male", "sample": "Everything is running cleanly. Ask me anything whenever you're ready."},
-    {"id": "en-US-AvaMultilingualNeural", "name": "Ava", "gender": "Female", "locale": "en-US", "accent": "American", "flag": "🇺🇸", "featured": True, "style": "Expressive, caring, ultra-natural female", "sample": "Hey there! Tell me how your day has been, or let's get started."},
-    {"id": "en-US-EmmaMultilingualNeural", "name": "Emma", "gender": "Female", "locale": "en-US", "accent": "American", "flag": "🇺🇸", "featured": True, "style": "Cheerful, clear conversational female", "sample": "Hi! I'm all ears — what are we getting into today?"},
-    {"id": "en-AU-WilliamMultilingualNeural", "name": "William", "gender": "Male", "locale": "en-AU", "accent": "Australian", "flag": "🇦🇺", "featured": True, "style": "Friendly, upbeat Australian male", "sample": "Hey mate! Good to see you — what's on the agenda today?"},
-    {"id": "en-IE-ConnorNeural", "name": "Connor", "gender": "Male", "locale": "en-IE", "accent": "Irish", "flag": "🇮🇪", "featured": True, "style": "Warm, charming Irish male", "sample": "Hey there! Always glad to chat or lend a hand."},
-    {"id": "en-CA-LiamNeural", "name": "Liam", "gender": "Male", "locale": "en-CA", "accent": "Canadian", "flag": "🇨🇦", "featured": True, "style": "Friendly, crisp Canadian male", "sample": "Hey! Everything's ready to go — what's on your mind?"},
+    # --- Top Indian Male & Female Voices (Edge Neural + Piper ONNX + Google India + Windows Offline) ---
+    {"id": "en-IN-PrabhatNeural", "name": "Prabhat", "gender": "Male", "locale": "en-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Edge Neural", "style": "Warm, clear Indian English studio male", "sample": "Hey there! I'm J.A.R.V.I.S. — how does this Indian male voice sound to you?"},
+    {"id": "hi-IN-MadhurNeural", "name": "Madhur", "gender": "Male", "locale": "hi-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Edge Neural", "style": "Natural conversational Hindi & Hinglish male", "sample": "नमस्ते भाई! सब बढ़िया चल रहा है — ये आवाज़ कैसी लग रही है?"},
+    {"id": "piper:hi_IN-rohan-medium", "name": "Rohan (Piper)", "gender": "Male", "locale": "hi-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Piper Local", "style": "Crisp local ONNX neural Hindi & Hinglish male (100% offline)", "sample": "नमस्ते दोस्त! मैं रोहन हूँ — यह लोकल न्यूरल आवाज़ कैसी लग रही है?"},
+    {"id": "piper:hi_IN-pratham-medium", "name": "Pratham (Piper)", "gender": "Male", "locale": "hi-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Piper Local", "style": "Warm local ONNX neural Hindi & Hinglish male (100% offline)", "sample": "नमस्ते भाई! मैं प्रथम हूँ — बताइए आज क्या काम करना है?"},
+    {"id": "ur-IN-SalmanNeural", "name": "Salman", "gender": "Male", "locale": "ur-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Edge Neural", "style": "Deep, smooth North Indian Hindustani male (speaks English & Urdu/Hindi)", "sample": "Hey brother! All systems are ready — how does this North Indian male voice sound?"},
+    {"id": "win:Ravi", "name": "Microsoft Ravi", "gender": "Male", "locale": "en-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Windows Offline", "style": "Built-in Windows 11 Indian English male (100% offline, instant)", "sample": "Hey there! I'm Ravi — testing this offline Indian English male voice for J.A.R.V.I.S."},
+    {"id": "gtts:en-IN", "name": "Google Indian English", "gender": "Female", "locale": "en-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Google India", "style": "Iconic Google Assistant Indian English voice", "sample": "Hey there! Everything is ready — how does this Google Indian English voice sound?"},
+    {"id": "hi-IN-SwaraNeural", "name": "Swara", "gender": "Female", "locale": "hi-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Edge Neural", "style": "Expressive Hindi & Hinglish female", "sample": "नमस्ते! मैं जार्विस हूँ — बताइए, आज मैं आपकी क्या मदद कर सकती हूँ?"},
+    {"id": "en-IN-NeerjaExpressiveNeural", "name": "Neerja Expressive", "gender": "Female", "locale": "en-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Edge Neural", "style": "Expressive, warm Indian English female", "sample": "Hey there! Everything is ready — how does this voice feel?"},
+    {"id": "piper:hi_IN-priyamvada-medium", "name": "Priyamvada (Piper)", "gender": "Female", "locale": "hi-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Piper Local", "style": "Natural local ONNX neural Hindi female (100% offline)", "sample": "नमस्ते! मैं प्रियम्वदा हूँ — आज मैं आपकी क्या मदद कर सकती हूँ?"},
+    {"id": "win:Heera", "name": "Microsoft Heera", "gender": "Female", "locale": "en-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Windows Offline", "style": "Built-in Windows 11 Indian English female (100% offline, instant)", "sample": "Hey there! I'm Heera — testing this offline Indian English voice for J.A.R.V.I.S."},
+    {"id": "mr-IN-ManoharNeural", "name": "Manohar", "gender": "Male", "locale": "mr-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Edge Neural", "style": "Warm Maharashtrian male (speaks Indian English & Marathi)", "sample": "Hey there! I'm Manohar — testing this warm Maharashtrian Indian voice."},
+    # --- Top Global Voices (UK / US / AU / IE / CA) ---
+    {"id": "en-GB-RyanNeural", "name": "Ryan", "gender": "Male", "locale": "en-GB", "accent": "British", "flag": "🇬🇧", "featured": True, "engine": "Edge Neural", "style": "Classic J.A.R.V.I.S. poised British male", "sample": "Good evening. All systems are online and ready whenever you are."},
+    {"id": "en-GB-ThomasNeural", "name": "Thomas", "gender": "Male", "locale": "en-GB", "accent": "British", "flag": "🇬🇧", "featured": True, "engine": "Edge Neural", "style": "Crisp, refined British male", "sample": "Right away! Everything looks sharp and ready for your next command."},
+    {"id": "en-GB-SoniaNeural", "name": "Sonia", "gender": "Female", "locale": "en-GB", "accent": "British", "flag": "🇬🇧", "featured": True, "engine": "Edge Neural", "style": "Articulate British female (F.R.I.D.A.Y. vibe)", "sample": "All systems nominal. Tell me what we are building today."},
+    {"id": "en-US-AndrewMultilingualNeural", "name": "Andrew", "gender": "Male", "locale": "en-US", "accent": "American", "flag": "🇺🇸", "featured": True, "engine": "Edge Neural", "style": "Warm, confident, natural multilingual male", "sample": "Hey! Good to see you — how is your day going so far?"},
+    {"id": "en-US-BrianMultilingualNeural", "name": "Brian", "gender": "Male", "locale": "en-US", "accent": "American", "flag": "🇺🇸", "featured": True, "engine": "Edge Neural", "style": "Approachable, casual, friendly multilingual male", "sample": "Hey there! Sounds like a busy day — want to unwind or build something cool?"},
+    {"id": "en-US-ChristopherNeural", "name": "Christopher", "gender": "Male", "locale": "en-US", "accent": "American", "flag": "🇺🇸", "featured": True, "engine": "Edge Neural", "style": "Deep, grounded, authoritative studio male", "sample": "Standing by. Give me the word and I will handle it right away."},
+    {"id": "en-US-GuyNeural", "name": "Guy", "gender": "Male", "locale": "en-US", "accent": "American", "flag": "🇺🇸", "featured": True, "engine": "Edge Neural", "style": "Upbeat, expressive American male", "sample": "Hey! Love the energy today — what are we working on?"},
+    {"id": "en-US-SteffanNeural", "name": "Steffan", "gender": "Male", "locale": "en-US", "accent": "American", "flag": "🇺🇸", "featured": True, "engine": "Edge Neural", "style": "Smooth, modern analytical male", "sample": "Everything is running cleanly. Ask me anything whenever you're ready."},
+    {"id": "en-US-AvaMultilingualNeural", "name": "Ava", "gender": "Female", "locale": "en-US", "accent": "American", "flag": "🇺🇸", "featured": True, "engine": "Edge Neural", "style": "Expressive, caring, ultra-natural multilingual female", "sample": "Hey there! Tell me how your day has been, or let's get started."},
+    {"id": "en-US-EmmaMultilingualNeural", "name": "Emma", "gender": "Female", "locale": "en-US", "accent": "American", "flag": "🇺🇸", "featured": True, "engine": "Edge Neural", "style": "Cheerful, clear conversational multilingual female", "sample": "Hi! I'm all ears — what are we getting into today?"},
+    {"id": "en-AU-WilliamMultilingualNeural", "name": "William", "gender": "Male", "locale": "en-AU", "accent": "Australian", "flag": "🇦🇺", "featured": True, "engine": "Edge Neural", "style": "Friendly, upbeat Australian male", "sample": "Hey mate! Good to see you — what's on the agenda today?"},
+    {"id": "en-IE-ConnorNeural", "name": "Connor", "gender": "Male", "locale": "en-IE", "accent": "Irish", "flag": "🇮🇪", "featured": True, "engine": "Edge Neural", "style": "Warm, charming Irish male", "sample": "Hey there! Always glad to chat or lend a hand."},
+    {"id": "en-CA-LiamNeural", "name": "Liam", "gender": "Male", "locale": "en-CA", "accent": "Canadian", "flag": "🇨🇦", "featured": True, "engine": "Edge Neural", "style": "Friendly, crisp Canadian male", "sample": "Hey! Everything's ready to go — what's on your mind?"},
+]
+
+EXTRA_INDIAN_VOICES: list[dict[str, Any]] = [
+    # --- All Remaining Microsoft Edge Regional Indian Neural Voices (15 more -> 21 total Edge India) ---
+    {"id": "en-IN-NeerjaNeural", "name": "Neerja", "gender": "Female", "locale": "en-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Edge Neural", "style": "Crisp, clear Indian English studio female", "sample": "Hey there! I'm Neerja — how does this clean Indian English voice sound?"},
+    {"id": "ur-IN-GulNeural", "name": "Gul", "gender": "Female", "locale": "ur-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Edge Neural", "style": "Soft, poetic North Indian Hindustani female", "sample": "Hey there! I'm Gul — testing this smooth North Indian voice for J.A.R.V.I.S."},
+    {"id": "mr-IN-AarohiNeural", "name": "Aarohi", "gender": "Female", "locale": "mr-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Edge Neural", "style": "Clear Maharashtrian Indian female (English & Marathi)", "sample": "Hey there! I'm Aarohi — how does this Indian voice feel to you?"},
+    {"id": "gu-IN-NiranjanNeural", "name": "Niranjan", "gender": "Male", "locale": "gu-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Edge Neural", "style": "Calm Gujarati Indian male (English & Gujarati)", "sample": "Hey brother! I'm Niranjan — testing this calm Indian male voice."},
+    {"id": "gu-IN-DhwaniNeural", "name": "Dhwani", "gender": "Female", "locale": "gu-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Edge Neural", "style": "Bright Gujarati Indian female (English & Gujarati)", "sample": "Hey there! I'm Dhwani — testing this bright Indian voice for you."},
+    {"id": "bn-IN-BashkarNeural", "name": "Bashkar", "gender": "Male", "locale": "bn-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Edge Neural", "style": "Rich Bengali Indian male (English & Bengali)", "sample": "Hey there! I'm Bashkar — testing this warm Bengali Indian male voice."},
+    {"id": "bn-IN-TanishaaNeural", "name": "Tanishaa", "gender": "Female", "locale": "bn-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Edge Neural", "style": "Melodic Bengali Indian female (English & Bengali)", "sample": "Hey there! I'm Tanishaa — how does this Indian voice sound?"},
+    {"id": "ta-IN-ValluvarNeural", "name": "Valluvar", "gender": "Male", "locale": "ta-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Edge Neural", "style": "Grounded South Indian Tamil male (English & Tamil)", "sample": "Hey there! I'm Valluvar — testing this grounded South Indian male voice."},
+    {"id": "ta-IN-PallaviNeural", "name": "Pallavi", "gender": "Female", "locale": "ta-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Edge Neural", "style": "Articulate South Indian Tamil female (English & Tamil)", "sample": "Hey there! I'm Pallavi — how does this South Indian voice sound?"},
+    {"id": "te-IN-MohanNeural", "name": "Mohan", "gender": "Male", "locale": "te-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Edge Neural", "style": "Clear South Indian Telugu male (English & Telugu)", "sample": "Hey there! I'm Mohan — testing this clear South Indian male voice."},
+    {"id": "te-IN-ShrutiNeural", "name": "Shruti", "gender": "Female", "locale": "te-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Edge Neural", "style": "Warm South Indian Telugu female (English & Telugu)", "sample": "Hey there! I'm Shruti — testing this warm Indian voice for J.A.R.V.I.S."},
+    {"id": "kn-IN-GaganNeural", "name": "Gagan", "gender": "Male", "locale": "kn-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Edge Neural", "style": "Crisp South Indian Kannada male (English & Kannada)", "sample": "Hey there! I'm Gagan — testing this crisp South Indian male voice."},
+    {"id": "kn-IN-SapnaNeural", "name": "Sapna", "gender": "Female", "locale": "kn-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Edge Neural", "style": "Friendly South Indian Kannada female (English & Kannada)", "sample": "Hey there! I'm Sapna — how does this Indian voice sound to you?"},
+    {"id": "ml-IN-MidhunNeural", "name": "Midhun", "gender": "Male", "locale": "ml-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Edge Neural", "style": "Smooth South Indian Malayalam male (English & Malayalam)", "sample": "Hey there! I'm Midhun — testing this smooth South Indian male voice."},
+    {"id": "ml-IN-SobhanaNeural", "name": "Sobhana", "gender": "Female", "locale": "ml-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Edge Neural", "style": "Expressive South Indian Malayalam female (English & Malayalam)", "sample": "Hey there! I'm Sobhana — how does this Indian voice sound?"},
+    # --- Piper Local Offline ONNX Neural Regional Indian Voices (5 more -> 8 total Piper India) ---
+    {"id": "piper:ml_IN-arjun-medium", "name": "Arjun (Piper)", "gender": "Male", "locale": "ml-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Piper Local", "style": "Local ONNX neural South Indian male (Malayalam / Indian accent)", "sample": "നമസ്കാരം! ഞാൻ അർജുൻ ആണ് — ഈ ശബ്ദം എങ്ങനെയുണ്ട്?"},
+    {"id": "piper:ml_IN-meera-medium", "name": "Meera (Piper)", "gender": "Female", "locale": "ml-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Piper Local", "style": "Local ONNX neural South Indian female (Malayalam)", "sample": "നമസ്കാരം! ഞാൻ മീര ആണ് — ഇന്ന് എന്ത് സഹായം വേണം?"},
+    {"id": "piper:te_IN-venkatesh-medium", "name": "Venkatesh (Piper)", "gender": "Male", "locale": "te-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Piper Local", "style": "Local ONNX neural South Indian male (Telugu)", "sample": "నమస్కారం! నేను వెంకటేష్ — ఈ వాయిస్ ఎలా ఉంది?"},
+    {"id": "piper:te_IN-maya-medium", "name": "Maya (Piper)", "gender": "Female", "locale": "te-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Piper Local", "style": "Local ONNX neural South Indian female (Telugu)", "sample": "నమస్కారం! నేను మాయ — మీకు ఏ విధంగా సహాయం చేయగలను?"},
+    {"id": "piper:te_IN-padmavathi-medium", "name": "Padmavathi (Piper)", "gender": "Female", "locale": "te-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Piper Local", "style": "Local ONNX neural South Indian female (Telugu)", "sample": "నమస్కారం! నేను పద్మావతి — ఈ వాయిస్ ఎలా అనిపిస్తుంది?"},
+    # --- Google India TTS Voices (9 more -> 10 total Google India, incl. Punjabi!) ---
+    {"id": "gtts:hi", "name": "Google Hindi", "gender": "Female", "locale": "hi-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Google India", "style": "Classic Google Hindi & Hinglish voice", "sample": "नमस्ते भाई! यह गूगल की हिंदी आवाज़ कैसी लग रही है?"},
+    {"id": "gtts:pa", "name": "Google Punjabi", "gender": "Female", "locale": "pa-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Google India", "style": "Authentic Google Punjabi voice (India)", "sample": "ਸਤ ਸ੍ਰੀ ਅਕਾਲ! ਕੀ ਹਾਲ ਚਾਲ ਨੇ? ਇਹ ਪੰਜਾਬੀ ਆਵਾਜ਼ ਕਿਵੇਂ ਲੱਗ ਰਹੀ ਹੈ?"},
+    {"id": "gtts:mr", "name": "Google Marathi", "gender": "Female", "locale": "mr-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Google India", "style": "Google Marathi voice (India)", "sample": "नमस्कार! कसं चाललंय? हा मराठी आवाज कसा वाटतोय?"},
+    {"id": "gtts:bn", "name": "Google Bengali", "gender": "Female", "locale": "bn-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Google India", "style": "Google Bengali voice (India)", "sample": "নমস্কার! কেমন আছেন? এই বাংলা কণ্ঠস্বর কেমন লাগছে?"},
+    {"id": "gtts:gu", "name": "Google Gujarati", "gender": "Female", "locale": "gu-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Google India", "style": "Google Gujarati voice (India)", "sample": "નમસ્તે! કેમ છો? આ ગુજરાતી અવાજ કેવો લાગે છે?"},
+    {"id": "gtts:ta", "name": "Google Tamil", "gender": "Female", "locale": "ta-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Google India", "style": "Google Tamil voice (India)", "sample": "வணக்கம்! எப்படி இருக்கீங்க? இந்த தமிழ் குரல் எப்படி இருக்கு?"},
+    {"id": "gtts:te", "name": "Google Telugu", "gender": "Female", "locale": "te-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Google India", "style": "Google Telugu voice (India)", "sample": "నమస్కారం! ఎలా ఉన్నారు? ఈ తెలుగు వాయిస్ ఎలా ఉంది?"},
+    {"id": "gtts:kn", "name": "Google Kannada", "gender": "Female", "locale": "kn-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Google India", "style": "Google Kannada voice (India)", "sample": "ನಮಸ್ಕಾರ! ಹೇಗಿದ್ದೀರಾ? ಈ ಕನ್ನಡ ಧ್ವನಿ ಹೇಗೆ ಅನಿಸುತ್ತಿದೆ?"},
+    {"id": "gtts:ml", "name": "Google Malayalam", "gender": "Female", "locale": "ml-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Google India", "style": "Google Malayalam voice (India)", "sample": "നമസ്കാരം! സുഖമാണോ? ഈ മലയാളം ശബ്ദം എങ്ങനെയുണ്ട്?"},
 ]
 
 _LOCALE_FLAGS: dict[str, tuple[str, str]] = {
@@ -235,10 +290,46 @@ class TTSEngine:
         self._pyttsx_engine = None
         self._lock = asyncio.Lock()
         self._all_voices_cache: list[dict[str, Any]] | None = None
+        self._piper_cache: dict[str, Any] = {}
+        self._piper_locks: dict[str, threading.Lock] = {}
+        self._win_onecore_cache: set[str] | None = None
         self.cloner = NeuralVoiceCloner(
             reference_audio_path=config.cloned_voice_path,
             models_dir=config.data_dir / "models" / "openvoice_v2",
         )
+
+    def _available_win_onecore_names(self) -> set[str]:
+        """Return installed Windows OneCore voice descriptions (e.g. Microsoft Ravi, Heera)."""
+        if self._win_onecore_cache is not None:
+            return self._win_onecore_cache
+        found: set[str] = set()
+        if os.name == "nt":
+            com_init = False
+            try:
+                import comtypes  # type: ignore
+                import comtypes.client  # type: ignore
+
+                comtypes.CoInitialize()
+                com_init = True
+                cat = comtypes.client.CreateObject("SAPI.SpObjectTokenCategory")
+                cat.SetId(r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech_OneCore\Voices", False)
+                tokens = cat.EnumerateTokens()
+                for i in range(tokens.Count):
+                    desc = str(tokens.Item(i).GetDescription() or "")
+                    if desc:
+                        found.add(desc)
+            except Exception as exc:
+                logger.debug("Windows OneCore voice scan skipped: %s", exc)
+            finally:
+                if com_init:
+                    try:
+                        import comtypes  # type: ignore
+
+                        comtypes.CoUninitialize()
+                    except Exception:
+                        pass
+        self._win_onecore_cache = found
+        return found
 
     @property
     def is_speaking(self) -> bool:
@@ -313,12 +404,22 @@ class TTSEngine:
                 pass
 
     async def list_all_voices(self, *, refresh: bool = False) -> list[dict[str, Any]]:
-        """Return ALL available Microsoft Edge Neural voices (300+) + My Cloned Voice, featured first."""
+        """Return ALL voices: My Cloned Voice + 41 Indian voices (Edge, Piper ONNX, Google India, Windows) + 300+ global neural voices."""
         if self._all_voices_cache is not None and not refresh:
             return list(self._all_voices_cache)
 
         voices: list[dict[str, Any]] = []
         seen: set[str] = set()
+        win_names = await asyncio.to_thread(self._available_win_onecore_names)
+
+        def _is_curated_available(item: dict[str, Any]) -> bool:
+            vid = str(item.get("id") or "")
+            if vid.startswith("piper:"):
+                return PiperVoice is not None
+            if vid.startswith("win:"):
+                needle = vid.split(":", 1)[1].lower()
+                return any(needle in name.lower() for name in win_names)
+            return True
 
         if self.cloner.is_available:
             voices.append(
@@ -330,6 +431,7 @@ class TTSEngine:
                     "accent": "Indian",
                     "flag": "🎙",
                     "featured": True,
+                    "engine": "OpenVoice Clone",
                     "style": "OpenVoice v2 neural clone of My Voice.mpeg (multi-emotional)",
                     "sample": "Hey there! This is my own real cloned voice speaking live.",
                 }
@@ -337,8 +439,14 @@ class TTSEngine:
             seen.add("cloned")
 
         for item in FEATURED_NEURAL_VOICES:
-            voices.append(dict(item))
-            seen.add(item["id"])
+            if item["id"] not in seen and _is_curated_available(item):
+                voices.append(dict(item))
+                seen.add(item["id"])
+
+        for item in EXTRA_INDIAN_VOICES:
+            if item["id"] not in seen and _is_curated_available(item):
+                voices.append(dict(item))
+                seen.add(item["id"])
 
         if edge_tts is not None:
             try:
@@ -372,12 +480,13 @@ class TTSEngine:
                             "accent": accent,
                             "flag": flag,
                             "featured": False,
+                            "engine": "Edge Neural",
                             "style": style,
                             "sample": sample,
                         }
                     )
             except Exception as exc:
-                logger.warning("Could not fetch full Edge voice catalog (%s); returning featured list.", exc)
+                logger.warning("Could not fetch full Edge voice catalog (%s); returning curated list.", exc)
 
         self._all_voices_cache = voices
         return list(voices)
@@ -482,23 +591,65 @@ class TTSEngine:
         else:
             engine = "cloned" if voice_override == "cloned" else "edge"
 
-        if edge_tts is None:
-            return {"audio_base64": None, "visemes": [], "mime": "audio/mpeg"}
-
         use_cloner = (
             (voice_override == "cloned" and self.cloner.is_available)
             or (not voice_override and engine == "cloned" and self.config.cloned_voice_enabled and self.cloner.is_available)
         )
+        effective_voice = (
+            voice_override
+            if voice_override
+            else ("cloned" if use_cloner else (self.config.edge_tts_voice or "en-IN-PrabhatNeural"))
+        )
+
+        # Route Piper Local ONNX Neural Indian voices (`piper:hi_IN-rohan-medium`, etc.)
+        if effective_voice.startswith("piper:"):
+            model_name = effective_voice.split(":", 1)[1].strip()
+            return await asyncio.to_thread(
+                self._synth_piper_voice,
+                model_name,
+                spoken,
+                expression=expression,
+                rate_override=rate_override,
+            )
+
+        # Route Google India TTS voices (`gtts:en-IN`, `gtts:hi`, `gtts:pa`, etc.)
+        if effective_voice.startswith("gtts:"):
+            lang_code = effective_voice.split(":", 1)[1].strip() or "en-IN"
+            return await self._synth_google_tts(lang_code, spoken, expression=expression)
+
+        # Route Windows 11 OneCore Offline Indian voices (`win:Ravi`, `win:Heera`)
+        if effective_voice.startswith("win:"):
+            token_match = effective_voice.split(":", 1)[1].strip() or "Ravi"
+            return await asyncio.to_thread(
+                self._synth_win_onecore,
+                token_match,
+                spoken,
+                expression=expression,
+                rate_override=rate_override,
+            )
+
+        if edge_tts is None:
+            return {"audio_base64": None, "visemes": [], "mime": "audio/mpeg"}
+
         lang_style = detect_language_style(spoken)
         is_hi = lang_style in ("hindi", "hinglish")
+        hi_voice = self.config.hindi_tts_voice or "hi-IN-MadhurNeural"
+        if not hi_voice or hi_voice.startswith(("piper:", "gtts:", "win:")):
+            hi_voice = "hi-IN-MadhurNeural"
+
         if voice_override and voice_override != "cloned":
             base_voice = voice_override
             source_key = "hi" if voice_override.lower().startswith("hi-") else "en"
-        else:
-            hi_voice = self.config.hindi_tts_voice or "hi-IN-MadhurNeural"
-            en_voice = "en-IN-PrabhatNeural" if use_cloner else (self.config.edge_tts_voice or "en-IN-PrabhatNeural")
-            base_voice = hi_voice if is_hi else en_voice
+        elif use_cloner:
+            base_voice = hi_voice if is_hi else "en-IN-PrabhatNeural"
             source_key = "hi" if is_hi else "en"
+        else:
+            # Honour user's chosen favourite voice; auto-switch Prabhat -> Madhur on Hindi/Hinglish
+            if effective_voice == "en-IN-PrabhatNeural" and is_hi:
+                base_voice = hi_voice
+            else:
+                base_voice = effective_voice
+            source_key = "hi" if base_voice.lower().startswith("hi-") else "en"
         try:
             mp3_bytes, boundaries = await self._synth_edge_raw(
                 spoken,
@@ -507,6 +658,16 @@ class TTSEngine:
                 rate_override=rate_override,
                 pitch_override=pitch_override,
             )
+            # Graceful fallback if a non-Devanagari voice returns silence on Hindi script
+            if not mp3_bytes and is_hi and base_voice != hi_voice:
+                base_voice = hi_voice
+                mp3_bytes, boundaries = await self._synth_edge_raw(
+                    spoken,
+                    voice=base_voice,
+                    expression=expression,
+                    rate_override=rate_override,
+                    pitch_override=pitch_override,
+                )
             if not mp3_bytes:
                 return {"audio_base64": None, "visemes": [], "mime": "audio/mpeg"}
 
@@ -533,6 +694,190 @@ class TTSEngine:
         except Exception as exc:
             logger.debug("TTS synthesis skipped: %s", exc)
             return {"audio_base64": None, "visemes": [], "mime": "audio/mpeg"}
+
+    def _synth_piper_voice(
+        self,
+        model_name: str,
+        spoken: str,
+        *,
+        expression: str = "neutral",
+        rate_override: str | None = None,
+    ) -> dict[str, object]:
+        """Synthesize offline local ONNX neural speech via Piper (auto-downloads model once)."""
+        if PiperVoice is None or piper_download_voice is None:
+            return {"audio_base64": None, "visemes": [], "mime": "audio/wav"}
+        if not re.match(r"^[a-zA-Z0-9_\-]+$", model_name):
+            return {"audio_base64": None, "visemes": [], "mime": "audio/wav"}
+        piper_dir = self.config.data_dir / "models" / "piper"
+        piper_dir.mkdir(parents=True, exist_ok=True)
+        onnx_path = piper_dir / f"{model_name}.onnx"
+        lock = self._piper_locks.setdefault(model_name, threading.Lock())
+        try:
+            with lock:
+                if not onnx_path.exists():
+                    logger.info("Downloading Piper Indian neural voice '%s' to %s...", model_name, piper_dir)
+                    piper_download_voice(model_name, piper_dir)
+                voice = self._piper_cache.get(model_name)
+                if voice is None:
+                    voice = PiperVoice.load(onnx_path)
+                    self._piper_cache[model_name] = voice
+
+            prof = get_emotion_voice_profile(expression)
+            base_rate = _normalize_rate(rate_override if rate_override is not None else self.config.edge_tts_rate)
+            eff_rate = _combine_delta(base_rate, prof.rate, "%", -35, 45)
+            pct = int(eff_rate.replace("%", "").replace("+", "") or "0")
+            speed_mult = max(0.65, min(1.5, 1.0 + pct / 100.0))
+            syn_cfg = SynthesisConfig(length_scale=round(1.0 / speed_mult, 3)) if SynthesisConfig is not None else None
+
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as wf:
+                voice.synthesize_wav(spoken, wf, syn_config=syn_cfg)
+            wav_bytes = buf.getvalue()
+            if not wav_bytes:
+                return {"audio_base64": None, "visemes": [], "mime": "audio/wav"}
+            return {
+                "audio_base64": base64.b64encode(wav_bytes).decode("ascii"),
+                "visemes": _estimate_visemes(spoken),
+                "mime": "audio/wav",
+                "voice": f"piper:{model_name}",
+                "language": detect_language_style(spoken),
+                "expression": expression,
+            }
+        except Exception as exc:
+            logger.warning("Piper neural voice '%s' failed: %s", model_name, exc)
+            return {"audio_base64": None, "visemes": [], "mime": "audio/wav"}
+
+    async def _synth_google_tts(
+        self,
+        lang_code: str,
+        spoken: str,
+        *,
+        expression: str = "neutral",
+    ) -> dict[str, object]:
+        """Synthesize instant Indian speech via Google Translate India TTS (zero API key)."""
+        # Chunk on sentence/word boundaries <= 180 chars
+        chunks_txt: list[str] = []
+        cur = ""
+        for part in re.split(r"(?<=[.!?।,])\s+", spoken):
+            part = part.strip()
+            if not part:
+                continue
+            if len(cur) + len(part) + 1 <= 180:
+                cur = f"{cur} {part}".strip()
+            else:
+                if cur:
+                    chunks_txt.append(cur)
+                if len(part) <= 180:
+                    cur = part
+                else:
+                    words = part.split()
+                    sub = ""
+                    for w in words:
+                        if len(sub) + len(w) + 1 <= 180:
+                            sub = f"{sub} {w}".strip()
+                        else:
+                            if sub:
+                                chunks_txt.append(sub)
+                            sub = w[:180]
+                    cur = sub
+        if cur:
+            chunks_txt.append(cur)
+
+        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+        audio_parts: list[bytes] = []
+        try:
+            async with httpx.AsyncClient(timeout=20.0, follow_redirects=True, headers=headers) as client:
+                for seg in chunks_txt[:8]:
+                    r = await client.get(
+                        "https://translate.google.co.in/translate_tts",
+                        params={"ie": "UTF-8", "client": "tw-ob", "tl": lang_code, "q": seg},
+                    )
+                    if r.status_code == 200 and r.content:
+                        audio_parts.append(r.content)
+            mp3_bytes = b"".join(audio_parts)
+            if not mp3_bytes:
+                return {"audio_base64": None, "visemes": [], "mime": "audio/mpeg"}
+            return {
+                "audio_base64": base64.b64encode(mp3_bytes).decode("ascii"),
+                "visemes": _estimate_visemes(spoken),
+                "mime": "audio/mpeg",
+                "voice": f"gtts:{lang_code}",
+                "language": detect_language_style(spoken),
+                "expression": expression,
+            }
+        except Exception as exc:
+            logger.warning("Google India TTS (%s) failed: %s", lang_code, exc)
+            return {"audio_base64": None, "visemes": [], "mime": "audio/mpeg"}
+
+    def _synth_win_onecore(
+        self,
+        token_match: str,
+        spoken: str,
+        *,
+        expression: str = "neutral",
+        rate_override: str | None = None,
+    ) -> dict[str, object]:
+        """Synthesize offline WAV speech via Windows 11 OneCore voices (Microsoft Ravi / Heera)."""
+        if os.name != "nt":
+            return {"audio_base64": None, "visemes": [], "mime": "audio/wav"}
+        tmp_wav = Path(tempfile.gettempdir()) / f"jarvis_winoc_{uuid.uuid4().hex[:8]}.wav"
+        com_init = False
+        try:
+            import comtypes  # type: ignore
+            import comtypes.client  # type: ignore
+
+            comtypes.CoInitialize()
+            com_init = True
+            sp = comtypes.client.CreateObject("SAPI.SpVoice")
+            cat = comtypes.client.CreateObject("SAPI.SpObjectTokenCategory")
+            cat.SetId(r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech_OneCore\Voices", False)
+            tokens = cat.EnumerateTokens()
+            chosen = None
+            needle = token_match.lower()
+            for i in range(tokens.Count):
+                t = tokens.Item(i)
+                if needle in str(t.GetDescription() or "").lower():
+                    chosen = t
+                    break
+            if chosen is None:
+                return {"audio_base64": None, "visemes": [], "mime": "audio/wav"}
+
+            prof = get_emotion_voice_profile(expression)
+            base_rate = _normalize_rate(rate_override if rate_override is not None else self.config.edge_tts_rate)
+            eff_rate = _combine_delta(base_rate, prof.rate, "%", -35, 45)
+            pct = int(eff_rate.replace("%", "").replace("+", "") or "0")
+            sp.Rate = max(-6, min(6, round(pct / 8)))
+            sp.Voice = chosen
+
+            fs = comtypes.client.CreateObject("SAPI.SpFileStream")
+            fs.Open(str(tmp_wav), 3)
+            sp.AudioOutputStream = fs
+            sp.Speak(spoken)
+            fs.Close()
+
+            wav_bytes = tmp_wav.read_bytes() if tmp_wav.exists() else b""
+            if not wav_bytes:
+                return {"audio_base64": None, "visemes": [], "mime": "audio/wav"}
+            return {
+                "audio_base64": base64.b64encode(wav_bytes).decode("ascii"),
+                "visemes": _estimate_visemes(spoken),
+                "mime": "audio/wav",
+                "voice": f"win:{token_match}",
+                "language": detect_language_style(spoken),
+                "expression": expression,
+            }
+        except Exception as exc:
+            logger.warning("Windows OneCore voice '%s' failed: %s", token_match, exc)
+            return {"audio_base64": None, "visemes": [], "mime": "audio/wav"}
+        finally:
+            tmp_wav.unlink(missing_ok=True)
+            if com_init:
+                try:
+                    import comtypes  # type: ignore
+
+                    comtypes.CoUninitialize()
+                except Exception:
+                    pass
 
     async def _synth_elevenlabs(self, spoken: str) -> dict[str, object]:
         url = (
@@ -645,7 +990,21 @@ class TTSEngine:
             self._stop_flag.clear()
             self._speaking = True
             try:
-                if engine in ("cloned", "edge"):
+                active_vid = "cloned" if (engine == "cloned") else (self.config.edge_tts_voice or "")
+                if active_vid.startswith(("piper:", "gtts:", "win:")):
+                    res = await self.synthesize_speech_with_visemes(spoken, expression=expression)
+                    b64 = str(res.get("audio_base64") or "")
+                    if b64 and os.name == "nt" and not self._stop_flag.is_set():
+                        ext = ".wav" if "wav" in str(res.get("mime") or "") else ".mp3"
+                        tmp_path = Path(tempfile.gettempdir()) / f"jarvis_tts_{uuid.uuid4().hex[:10]}{ext}"
+                        try:
+                            tmp_path.write_bytes(base64.b64decode(b64))
+                            await asyncio.to_thread(self._play_mp3_winmm, tmp_path)
+                        finally:
+                            tmp_path.unlink(missing_ok=True)
+                    elif pyttsx3 is not None and not self._stop_flag.is_set():
+                        await asyncio.to_thread(self._speak_pyttsx3, spoken)
+                elif engine in ("cloned", "edge"):
                     ok = await self._speak_edge(spoken, expression=expression, clone=(engine == "cloned"))
                     if not ok and pyttsx3 is not None and not self._stop_flag.is_set():
                         await asyncio.to_thread(self._speak_pyttsx3, spoken)
@@ -661,11 +1020,20 @@ class TTSEngine:
         try:
             lang_style = detect_language_style(text)
             is_hi = lang_style in ("hindi", "hinglish")
-            base_voice = (self.config.hindi_tts_voice or "hi-IN-MadhurNeural") if is_hi else (
-                "en-IN-PrabhatNeural" if clone else (self.config.edge_tts_voice or "en-IN-PrabhatNeural")
-            )
-            source_key = "hi" if is_hi else "en"
+            hi_voice = self.config.hindi_tts_voice or "hi-IN-MadhurNeural"
+            if hi_voice.startswith(("piper:", "gtts:", "win:")):
+                hi_voice = "hi-IN-MadhurNeural"
+            sel_voice = self.config.edge_tts_voice or "en-IN-PrabhatNeural"
+            if clone:
+                base_voice = hi_voice if is_hi else "en-IN-PrabhatNeural"
+            elif sel_voice == "en-IN-PrabhatNeural" and is_hi:
+                base_voice = hi_voice
+            else:
+                base_voice = sel_voice
+            source_key = "hi" if base_voice.lower().startswith("hi-") else "en"
             mp3_bytes, _ = await self._synth_edge_raw(text, voice=base_voice, expression=expression)
+            if not mp3_bytes and is_hi and base_voice != hi_voice:
+                mp3_bytes, _ = await self._synth_edge_raw(text, voice=hi_voice, expression=expression)
             if not mp3_bytes:
                 return False
             if clone and self.cloner.is_available:

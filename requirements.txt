@@ -6,8 +6,9 @@ pydantic>=2.7.0
 httpx>=0.27.0
 python-dotenv>=1.0.1
 
-# Voice Control (STT + Neural TTS + OpenVoice v2 ONNX Cloning + Audio Capture)
+# Voice Control (STT + Neural TTS + Piper Local ONNX + OpenVoice v2 Cloning + Audio Capture)
 edge-tts>=6.1.12
+piper-tts>=1.2.0
 onnxruntime>=1.19.0
 imageio-ffmpeg>=0.5.1
 pyttsx3>=2.90

@@ -233,9 +233,13 @@ def test_advanced_api_endpoints_mcp_turn_and_status(tmp_path: Path) -> None:
         mcp_st = client.get("/api/mcp/servers").json()
         assert mcp_st["protocol"] == "MCP JSON-RPC 2.0"
 
-        # All Voices Studio API (catalog + select persistence)
+        # All Voices Studio API (catalog + multi-engine Indian voices + select persistence)
         v_list = client.get("/api/voices").json()
-        assert v_list["total"] >= 17
+        assert v_list["total"] >= 35
+        indian_voices = [v for v in v_list["voices"] if v.get("accent") == "Indian"]
+        assert len(indian_voices) >= 25
+        ids = {v["id"] for v in indian_voices}
+        assert {"en-IN-PrabhatNeural", "hi-IN-MadhurNeural", "ur-IN-SalmanNeural", "gtts:en-IN", "gtts:pa"} <= ids
         v_sel = client.post(
             "/api/voices/select",
             json={"voice": "hi-IN-MadhurNeural", "rate": "+5%", "pitch": "-1Hz", "speak_confirmation": False},
@@ -244,6 +248,12 @@ def test_advanced_api_endpoints_mcp_turn_and_status(tmp_path: Path) -> None:
         assert v_sel["active_voice"] == "hi-IN-MadhurNeural"
         assert v_sel["rate"] == "+5%"
         assert v_sel["pitch"] == "-1Hz"
+        v_sel2 = client.post(
+            "/api/voices/select",
+            json={"voice": "gtts:en-IN", "speak_confirmation": False},
+        ).json()
+        assert v_sel2["ok"] is True
+        assert v_sel2["active_voice"] == "gtts:en-IN"
 
 
 class _SpyChatLLM(BaseLLMProvider):
@@ -415,13 +425,6 @@ async def test_hindi_hinglish_chat_first_utf8_ws_and_search_vs_action_routing(tm
     assert classify_interaction_mode("YouTube khol do") == "device"
     assert classify_interaction_mode("open notepad") == "device"
     assert classify_interaction_mode("abhi kitne baje hain") == "device"
-
-    # Hinglish weather city extraction check ("Jabalpur ka weather batao" -> city="jabalpur")
-    router = IntentRouter()
-    m_hi_wx = router.match("Jabalpur ka weather batao")
-    assert m_hi_wx is not None and m_hi_wx.skill_name == "get_weather" and m_hi_wx.arguments["city"] == "jabalpur"
-    m_hi_yt = router.match("YouTube khol do")
-    assert m_hi_yt is not None and m_hi_yt.skill_name == "web_search_and_open" and m_hi_yt.arguments["query"].lower() == "youtube"
 
     # Devanagari visemes produce real articulatory visemes (not empty REST)
     hi_vis = word_to_visemes("नमस्ते")

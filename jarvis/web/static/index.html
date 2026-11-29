@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>J.A.R.V.I.S. — Interactive 360° Living Voice Avatar</title>
-  <link rel="stylesheet" href="/static/styles.css?v=32" />
+  <link rel="stylesheet" href="/static/styles.css?v=33" />
 </head>
 <body>
   <!-- Full-Viewport Canvas: Face 360° | Liquid Glass Orb | Spatial Halo | Floating Pill -->
@@ -107,6 +107,11 @@
           <select id="llmVoiceSelect">
             <option value="en-IN-PrabhatNeural">🇮🇳 Indian Male — Prabhat &amp; Madhur (Default)</option>
             <option value="hi-IN-MadhurNeural">🇮🇳 Hindi / Hinglish Male — Madhur Neural</option>
+            <option value="piper:hi_IN-rohan-medium">🇮🇳 Hindi Male — Rohan (Piper Local Neural)</option>
+            <option value="piper:hi_IN-pratham-medium">🇮🇳 Hindi Male — Pratham (Piper Local Neural)</option>
+            <option value="ur-IN-SalmanNeural">🇮🇳 North Indian Male — Salman Neural</option>
+            <option value="win:Ravi">🇮🇳 Indian English Male — Microsoft Ravi (Offline)</option>
+            <option value="gtts:en-IN">🇮🇳 Indian English — Google India</option>
             <option value="cloned">🎙 My Cloned Voice (My Voice.mpeg)</option>
             <option value="en-GB-RyanNeural">🇬🇧 British Male — Ryan Neural</option>
           </select>
@@ -261,13 +266,13 @@
         type="text"
         class="voice-sample-input"
         id="voiceSearchInput"
-        placeholder="🔍 Search all voices (India, Hindi, Male, Ryan, Madhur...)"
+        placeholder="🔍 Search voices (Rohan, Salman, Ravi, Punjabi, Piper, Google...)"
         autocomplete="off"
       />
 
       <div class="voice-filters" id="voiceFilters">
-        <button class="voice-filter-pill active" data-filter="featured">⭐ Top Picks</button>
-        <button class="voice-filter-pill" data-filter="Indian">🇮🇳 India</button>
+        <button class="voice-filter-pill active" id="indiaFilterPill" data-filter="Indian">🇮🇳 India</button>
+        <button class="voice-filter-pill" data-filter="featured">⭐ Top Picks</button>
         <button class="voice-filter-pill" data-filter="Male">Male</button>
         <button class="voice-filter-pill" data-filter="Female">Female</button>
         <button class="voice-filter-pill" data-filter="British">🇬🇧 UK</button>
@@ -298,6 +303,6 @@
     <div class="voice-list" id="voiceList"></div>
   </aside>
 
-  <script src="/static/app.js?v=32"></script>
+  <script src="/static/app.js?v=33"></script>
 </body>
 </html>
