@@ -11,7 +11,7 @@
   const canvas = $("avatarCanvas");
   const ctx = canvas.getContext("2d");
 
-  const ASSET_VER = "32";
+  const ASSET_VER = "33";
   const TURNTABLE_COUNT = 72;
   const IS_STATIC_DEMO =
     Boolean(window.JARVIS_STATIC_MODE) ||
@@ -2348,7 +2348,7 @@
   const voiceStudio = {
     voices: [],
     activeVoice: "en-IN-PrabhatNeural",
-    filter: "featured",
+    filter: "Indian",
     query: "",
     loadingId: null,
     playingId: null,
@@ -2375,6 +2375,11 @@
 
   function updateVoiceHeaderPills() {
     if ($("voiceCountPill")) $("voiceCountPill").textContent = `${voiceStudio.voices.length}`;
+    const indiaPill = $("indiaFilterPill");
+    if (indiaPill) {
+      const inCount = voiceStudio.voices.filter((v) => v.accent === "Indian").length;
+      indiaPill.textContent = inCount > 0 ? `🇮🇳 India (${inCount})` : "🇮🇳 India";
+    }
     const pill = $("voiceActivePill");
     if (!pill) return;
     const found = voiceStudio.voices.find((v) => v.id === voiceStudio.activeVoice);
@@ -2392,16 +2397,20 @@
   function buildBrowserVoiceCatalog() {
     const raw = (window.speechSynthesis && window.speechSynthesis.getVoices()) || [];
     const list = cachedBrowserVoices.length ? cachedBrowserVoices : raw;
-    const isFemale = (n) => /female|swara|neerja|heera|kalpana|zira|samantha|aria|jenny|sonia|libby|natasha|ava|emma|veena/i.test(n);
-    const isMale = (n) => /prabhat|madhur|ravi|hemant|male|ryan|daniel|george|andrew|guy|david|mark|arjun|brian|thomas/i.test(n);
+    const isFemale = (n) => /female|swara|neerja|heera|kalpana|zira|samantha|aria|jenny|sonia|libby|natasha|ava|emma|veena|lekha|aarohi|dhwani|tanishaa|pallavi|shruti|sapna|sobhana|gul/i.test(n);
+    const isMale = (n) => /prabhat|madhur|ravi|hemant|rishi|salman|manohar|niranjan|bashkar|valluvar|mohan|gagan|midhun|male|ryan|daniel|george|andrew|guy|david|mark|arjun|brian|thomas/i.test(n);
+    const isIndianHint = (lang, name) =>
+      /-IN\b|^hi\b|^mr\b|^gu\b|^bn\b|^ta\b|^te\b|^kn\b|^ml\b|^pa\b/i.test(lang) ||
+      /india|hindi|ravi|heera|hemant|kalpana|prabhat|madhur|swara|neerja|rishi|veena|lekha|salman|manohar|aarohi|niranjan|dhwani|bashkar|tanishaa|valluvar|pallavi|mohan|shruti|gagan|sapna|midhun|sobhana/i.test(name);
     const flagMap = { IN: ["🇮🇳", "Indian"], GB: ["🇬🇧", "British"], US: ["🇺🇸", "American"], AU: ["🇦🇺", "Australian"], CA: ["🇨🇦", "Canadian"], IE: ["🇮🇪", "Irish"] };
-    return list.map((v) => {
+    const mapped = list.map((v) => {
       const lang = String(v.lang || "en-US");
       const region = (lang.split("-")[1] || "").toUpperCase();
-      const [flag, accent] = flagMap[region] || ["🌐", lang];
+      const indian = isIndianHint(lang, String(v.name || ""));
+      const [flag, accent] = indian ? ["🇮🇳", "Indian"] : (flagMap[region] || ["🌐", lang]);
       const name = String(v.name || "Voice").replace(/^Microsoft\s+/i, "").replace(/\s+Online\s*\(Natural\)/i, "").trim();
       const gender = isFemale(v.name) ? "Female" : isMale(v.name) ? "Male" : "Neutral";
-      const featured = /IN$|GB$|US$/i.test(lang) && /prabhat|madhur|ravi|hemant|swara|neerja|ryan|aria|guy|andrew|david|zira|google/i.test(v.name);
+      const featured = indian || (/GB$|US$/i.test(lang) && /ryan|aria|guy|andrew|david|zira|google/i.test(v.name));
       return {
         id: v.voiceURI || v.name,
         name,
@@ -2410,6 +2419,7 @@
         accent,
         flag,
         featured,
+        engine: "Browser",
         style: `${v.name} (${lang})`,
         sample: /^hi/i.test(lang)
           ? `नमस्ते भाई! मैं ${name} हूँ — यह आवाज़ कैसी लग रही है?`
@@ -2417,6 +2427,8 @@
         _browserVoice: v,
       };
     });
+    // Sort Indian voices first so they appear right at the top
+    return mapped.sort((a, b) => (b.accent === "Indian" ? 1 : 0) - (a.accent === "Indian" ? 1 : 0));
   }
 
   function renderVoiceStudio() {
@@ -2426,7 +2438,7 @@
     const f = voiceStudio.filter;
     const filtered = voiceStudio.voices.filter((v) => {
       if (q) {
-        const hay = `${v.name} ${v.id} ${v.accent} ${v.locale} ${v.gender} ${v.style}`.toLowerCase();
+        const hay = `${v.name} ${v.id} ${v.accent} ${v.locale} ${v.gender} ${v.engine || ""} ${v.style}`.toLowerCase();
         if (!hay.includes(q)) return false;
       } else if (f === "featured") {
         if (!v.featured) return false;
@@ -2448,7 +2460,9 @@
     const extraNote =
       filtered.length > shown.length
         ? `<div class="voice-empty">Showing ${shown.length} of ${filtered.length} voices — type in the search bar above to find any language or name instantly.</div>`
-        : "";
+        : IS_STATIC_DEMO
+          ? `<div class="voice-empty">Showing all voices installed in your browser. Run locally (<code>python main.py</code>) for <strong>42 Indian voices</strong> (Edge Neural, Piper Local ONNX, Google India, Windows Ravi/Heera &amp; Cloned) + 300+ global voices!</div>`
+          : "";
 
     listEl.innerHTML =
       shown
@@ -2456,13 +2470,21 @@
           const isActive = v.id === voiceStudio.activeVoice;
           const isLoading = v.id === voiceStudio.loadingId;
           const isPlaying = v.id === voiceStudio.playingId;
-          const playLbl = isLoading ? "⏳ Loading..." : isPlaying ? "🔊 Playing..." : "▶ Play";
+          const playLbl = isLoading
+            ? (String(v.id || "").startsWith("piper:") ? "⏳ Preparing..." : "⏳ Loading...")
+            : isPlaying
+              ? "🔊 Playing..."
+              : "▶ Play";
           const selLbl = isActive ? "★ Selected" : "✓ Select";
+          const engBadge = v.engine ? `<span class="voice-engine-badge">${escapeHtml(v.engine)}</span>` : "";
           return `
             <div class="voice-card ${isActive ? "active" : ""}" data-voice-id="${escapeHtml(v.id)}">
               <div class="voice-card-top">
                 <div class="voice-card-name"><span>${escapeHtml(v.flag)}</span><span>${escapeHtml(v.name)}</span></div>
-                <span class="voice-card-meta">${escapeHtml(v.locale)} • ${escapeHtml(v.gender)}</span>
+                <div class="voice-card-meta-group">
+                  ${engBadge}
+                  <span class="voice-card-meta">${escapeHtml(v.locale)} • ${escapeHtml(v.gender)}</span>
+                </div>
               </div>
               <div class="voice-card-style">${escapeHtml(v.style)}</div>
               <div class="voice-card-actions">
@@ -2490,7 +2512,10 @@
           if (def) voiceStudio.activeVoice = def.voiceURI || def.name;
         }
       } catch (_) {}
-      if (!voiceStudio.voices.some((v) => v.featured)) voiceStudio.filter = "all";
+      if (!voiceStudio.voices.some((v) => v.accent === "Indian")) {
+        voiceStudio.filter = "all";
+        document.querySelectorAll(".voice-filter-pill").forEach((p) => p.classList.toggle("active", p.dataset.filter === "all"));
+      }
       syncStudioSliders();
       updateVoiceHeaderPills();
       renderVoiceStudio();
