@@ -11,7 +11,7 @@
   const canvas = $("avatarCanvas");
   const ctx = canvas.getContext("2d");
 
-  const ASSET_VER = "36";
+  const ASSET_VER = "37";
   const TURNTABLE_COUNT = 72;
   const IS_STATIC_DEMO =
     Boolean(window.JARVIS_STATIC_MODE) ||
@@ -535,18 +535,16 @@
     springStep(avatar.anim, "x", (prof.driftX + swayX) * postureFactor, 0.42, dt);
     springStep(avatar.anim, "y", (prof.driftY + breathY + speakLift + laughMotion + avatar.anim.nod) * postureFactor, 0.32, dt);
 
-    // 6. Gentle 2.5D Mouse/Gaze Depth Parallax (background drifts slower than foreground portrait)
+    // 6. Keep assistant & lab room firmly grounded on hover (zero floating/detachment illusion)
     const p = avatar.parallax;
-    const pxActive = avatar.isDragging ? 0 : 1;
-    // Background moves subtly opposite gaze (-12px..+12px), foreground leads slightly (+5px..-5px)
-    springStep(p, "bgX", -p.targetX * 12.0 * (avatar.labBgEnabled ? 1 : 0), 0.38, dt);
-    springStep(p, "bgY", -p.targetY * 7.5 * (avatar.labBgEnabled ? 1 : 0), 0.38, dt);
-    springStep(p, "fgX", p.targetX * 5.2 * pxActive * frontFactor, 0.28, dt);
-    springStep(p, "fgY", p.targetY * 3.0 * pxActive * frontFactor, 0.28, dt);
+    p.bgX = 0;
+    p.bgY = 0;
+    p.fgX = 0;
+    p.fgY = 0;
 
     const rootStyle = document.documentElement.style;
-    rootStyle.setProperty("--lab-parallax-x", `${p.bgX.toFixed(2)}px`);
-    rootStyle.setProperty("--lab-parallax-y", `${p.bgY.toFixed(2)}px`);
+    rootStyle.setProperty("--lab-parallax-x", "0px");
+    rootStyle.setProperty("--lab-parallax-y", "0px");
     rootStyle.setProperty("--lab-audio-boost", avatar.anim.audioLevel.toFixed(3));
   }
 
