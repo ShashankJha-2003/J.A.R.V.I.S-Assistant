@@ -11,7 +11,7 @@
   const canvas = $("avatarCanvas");
   const ctx = canvas.getContext("2d");
 
-  const ASSET_VER = "39";
+  const ASSET_VER = "40";
   const AVATAR_LAB_FILTER =
     getComputedStyle(document.documentElement).getPropertyValue("--avatar-lab-filter").trim() ||
     "brightness(0.87) contrast(0.95) saturate(0.86)";
@@ -1243,6 +1243,12 @@
       } catch (_) { }
       avatar.activeAudioEl = null;
     }
+    if (avatar.activeAudioBlobUrl) {
+      try {
+        URL.revokeObjectURL(avatar.activeAudioBlobUrl);
+      } catch (_) { }
+      avatar.activeAudioBlobUrl = null;
+    }
     if ("speechSynthesis" in window) {
       try {
         window.speechSynthesis.cancel();
@@ -1250,6 +1256,52 @@
     }
     avatar.ttsAnalyser = null;
     avatar.pausedForSpeech = false;
+  }
+
+  function base64ToAudioBlobUrl(base64Str, mimeType = "audio/mpeg") {
+    const binStr = atob(base64Str);
+    const len = binStr.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) bytes[i] = binStr.charCodeAt(i);
+    const blob = new Blob([bytes], { type: mimeType || "audio/mpeg" });
+    return URL.createObjectURL(blob);
+  }
+
+  const LOCAL_TTS_ORIGIN = "http://127.0.0.1:8765";
+  let localBridgeRetryAfter = 0;
+
+  async function synthesizeViaBackend(text, explicitVoiceId = null) {
+    const vid = (explicitVoiceId || voiceStudio.activeVoice || "piper:hi_IN-pratham-medium").trim();
+    if (!text || !vid) return null;
+    const meta = voiceStudio.voices.find((v) => v.id === vid);
+    if (meta && meta._browserVoice) return null;
+
+    if (IS_STATIC_DEMO && Date.now() < localBridgeRetryAfter) return null;
+    const url = IS_STATIC_DEMO ? `${LOCAL_TTS_ORIGIN}/api/voices/preview` : "/api/voices/preview";
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), IS_STATIC_DEMO ? 4500 : 20000);
+    try {
+      const resp = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          voice: vid,
+          text,
+          rate: getStudioRateStr(),
+          pitch: getStudioPitchStr(),
+        }),
+        signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+      if (!resp.ok) return null;
+      const data = await resp.json();
+      if (data && data.ok && data.audio_base64) return data;
+      return null;
+    } catch (_) {
+      clearTimeout(timer);
+      if (IS_STATIC_DEMO) localBridgeRetryAfter = Date.now() + 12000;
+      return null;
+    }
   }
 
   async function speakInBrowser(text, base64Audio, expression, audioMime = "audio/mpeg") {
@@ -1266,30 +1318,68 @@
     const onDone = () => {
       avatar.ttsAnalyser = null;
       avatar.activeAudioEl = null;
+      if (avatar.activeAudioBlobUrl) {
+        try { URL.revokeObjectURL(avatar.activeAudioBlobUrl); } catch (_) { }
+        avatar.activeAudioBlobUrl = null;
+      }
       avatar.pausedForSpeech = false;
       avatar.exprHoldUntil = performance.now() + 2400;
       if (avatar.state === "speaking") setState("idle");
       if (avatar.handsFree) startRecognition({ continuous: true });
     };
 
-    if (base64Audio) {
+    // If caller didn't pre-attach audio (e.g. GitHub Pages, reminders, or alerts), synthesize in the active selected voice first!
+    let finalB64 = base64Audio;
+    let finalMime = audioMime || "audio/mpeg";
+    if (!finalB64) {
+      const liveSynth = await synthesizeViaBackend(text);
+      if (liveSynth && liveSynth.audio_base64) {
+        finalB64 = liveSynth.audio_base64;
+        finalMime = liveSynth.mime || "audio/mpeg";
+      }
+    }
+
+    if (finalB64) {
       try {
-        const audio = new Audio(`data:${audioMime || "audio/mpeg"};base64,${base64Audio}`);
+        const blobUrl = base64ToAudioBlobUrl(finalB64, finalMime);
+        avatar.activeAudioBlobUrl = blobUrl;
+        const audio = new Audio(blobUrl);
         avatar.activeAudioEl = audio;
-        const ac = ensureAudioContext();
-        const src = ac.createMediaElementSource(audio);
-        const analyser = ac.createAnalyser();
-        analyser.fftSize = 256;
-        analyser.smoothingTimeConstant = 0.50;
-        src.connect(analyser);
-        analyser.connect(ac.destination);
-        avatar.ttsAnalyser = analyser;
-        avatar.timeBuf = new Uint8Array(analyser.fftSize);
+        try {
+          const ac = ensureAudioContext();
+          if (ac.state === "suspended") {
+            await ac.resume().catch(() => { });
+          }
+          const src = ac.createMediaElementSource(audio);
+          const analyser = ac.createAnalyser();
+          analyser.fftSize = 256;
+          analyser.smoothingTimeConstant = 0.50;
+          src.connect(analyser);
+          analyser.connect(ac.destination);
+          avatar.ttsAnalyser = analyser;
+          avatar.timeBuf = new Uint8Array(analyser.fftSize);
+        } catch (_) {
+          // Still play the real selected-voice audio directly even if Web Audio analyser couldn't attach
+          avatar.ttsAnalyser = null;
+        }
         audio.onended = onDone;
-        audio.onerror = () => speakFallbackSynth(text, onDone);
+        audio.onerror = () => onDone();
         await audio.play();
         return;
-      } catch (_) { }
+      } catch (err) {
+        console.warn("Selected-voice audio playback failed:", err);
+        // Retry once with a plain unrouted Audio element so we NEVER silently swap to robotic browser voice!
+        try {
+          const fallbackUrl = base64ToAudioBlobUrl(finalB64, finalMime);
+          avatar.activeAudioBlobUrl = fallbackUrl;
+          const plainAudio = new Audio(fallbackUrl);
+          avatar.activeAudioEl = plainAudio;
+          plainAudio.onended = onDone;
+          plainAudio.onerror = onDone;
+          await plainAudio.play();
+          return;
+        } catch (_) { }
+      }
     }
     speakFallbackSynth(text, onDone);
   }
@@ -1643,6 +1733,7 @@
         chatHistoryLoaded = true;
         appendChatMessage("assistant", "Hey there! You're viewing J.A.R.V.I.S. live on GitHub Pages — talk, type, try expressions, or drag my face 360°!", "jarvis");
       }
+      loadAllVoices();
       return;
     }
 
@@ -1758,6 +1849,9 @@
             .then(applyStatus)
             .catch(() => { });
           break;
+        case "settings_updated":
+          if (payload && payload.status) applyStatus(payload.status);
+          break;
         case "error":
           setChatTyping(false);
           setExpression("sad", 4000);
@@ -1802,6 +1896,16 @@
       avatar.speakEnabled = !!status.config.speak_responses;
       $("btnVoice").classList.toggle("active", avatar.speakEnabled);
       $("btnVoice").textContent = avatar.speakEnabled ? "🔊 Voice ON" : "🔇 Voice OFF";
+      const cfgVoice = status.config.cloned_voice_enabled
+        ? "cloned"
+        : (status.config.edge_tts_voice || "piper:hi_IN-pratham-medium");
+      if (cfgVoice) {
+        voiceStudio.activeVoice = cfgVoice;
+        updateVoiceHeaderPills();
+        if ($("voiceDrawer") && !$("voiceDrawer").classList.contains("hidden")) {
+          renderVoiceStudio();
+        }
+      }
       if (status.config.language) {
         avatar.sttLang = status.config.language;
         if ($("btnLangToggle")) {
@@ -2690,6 +2794,29 @@
       listEl.innerHTML = `<div class="voice-empty">Loading all available neural voices...</div>`;
     }
     if (IS_STATIC_DEMO) {
+      // If user has their local J.A.R.V.I.S. server running on this PC, load all 353 live voices directly!
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 1400);
+        const liveRes = await fetch(`${LOCAL_TTS_ORIGIN}/api/voices`, { signal: ctrl.signal });
+        clearTimeout(t);
+        if (liveRes.ok) {
+          const data = await liveRes.json();
+          if (Array.isArray(data.voices) && data.voices.length) {
+            voiceStudio.voices = data.voices;
+            voiceStudio.activeVoice = data.active_voice || "piper:hi_IN-pratham-medium";
+            try {
+              localStorage.setItem("jarvis_static_voice_uri_v35", voiceStudio.activeVoice);
+            } catch (_) { }
+            localBridgeRetryAfter = 0;
+            syncStudioSliders();
+            updateVoiceHeaderPills();
+            renderVoiceStudio();
+            return;
+          }
+        }
+      } catch (_) { }
+
       let bundled = [];
       try {
         const res = await fetch(`./voice_samples/catalog.json?v=${ASSET_VER}`);
@@ -2751,16 +2878,38 @@
     const meta = voiceStudio.voices.find((v) => v.id === voiceId);
     const customLine = $("voiceSampleInput") ? $("voiceSampleInput").value.trim() : "";
 
-    if (IS_STATIC_DEMO && meta && meta.sample_url && !customLine) {
-      const text = meta.sample || `Hey there! I'm ${meta.name}.`;
-      voiceStudio.playingId = voiceId;
+    if (IS_STATIC_DEMO && !(meta && meta._browserVoice)) {
+      // Try live local J.A.R.V.I.S. server bridge first so custom text & all 353 voices play live even on GitHub Pages!
+      const liveText = customLine || (meta && meta.sample) || `Hey there! I'm ${meta ? meta.name : voiceId}.`;
+      voiceStudio.loadingId = voiceId;
       renderVoiceStudio();
-      $("liveJarvis").textContent = `🎧 ${meta.flag} ${meta.name} (${meta.engine}): "${text}"`;
-      await playUrlWithLipSync(`${meta.sample_url}?v=${ASSET_VER}`, text, "smiling", () => {
-        voiceStudio.playingId = null;
+      const liveRes = await synthesizeViaBackend(liveText, voiceId);
+      voiceStudio.loadingId = null;
+      if (liveRes && liveRes.audio_base64) {
+        voiceStudio.playingId = voiceId;
         renderVoiceStudio();
-      });
-      return;
+        $("liveJarvis").textContent = `🎧 ${meta ? `${meta.flag} ${meta.name}` : voiceId}: "${liveRes.text || liveText}"`;
+        await speakInBrowser(liveRes.text || liveText, liveRes.audio_base64, "smiling", liveRes.mime || "audio/mpeg");
+        if (avatar.activeAudioEl) {
+          const prevEnded = avatar.activeAudioEl.onended;
+          avatar.activeAudioEl.onended = () => {
+            voiceStudio.playingId = null;
+            renderVoiceStudio();
+            if (prevEnded) prevEnded();
+          };
+        }
+        return;
+      }
+      if (meta && meta.sample_url && !customLine) {
+        voiceStudio.playingId = voiceId;
+        renderVoiceStudio();
+        $("liveJarvis").textContent = `🎧 ${meta.flag} ${meta.name} (${meta.engine}): "${liveText}"`;
+        await playUrlWithLipSync(`${meta.sample_url}?v=${ASSET_VER}`, liveText, "smiling", () => {
+          voiceStudio.playingId = null;
+          renderVoiceStudio();
+        });
+        return;
+      }
     }
 
     if (IS_STATIC_DEMO || (meta && meta._browserVoice)) {
@@ -2838,6 +2987,36 @@
       } catch (_) { }
       updateVoiceHeaderPills();
       renderVoiceStudio();
+      // Sync live selection with local J.A.R.V.I.S. server if running on this PC
+      if (IS_STATIC_DEMO && !(meta && meta._browserVoice)) {
+        try {
+          const ctrl = new AbortController();
+          const t = setTimeout(() => ctrl.abort(), 3500);
+          const liveSel = await fetch(`${LOCAL_TTS_ORIGIN}/api/voices/select`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              voice: voiceId,
+              rate: getStudioRateStr(),
+              pitch: getStudioPitchStr(),
+              speak_confirmation: avatar.speakEnabled,
+            }),
+            signal: ctrl.signal,
+          });
+          clearTimeout(t);
+          if (liveSel.ok) {
+            const data = await liveSel.json();
+            if (data && data.ok) {
+              localBridgeRetryAfter = 0;
+              $("liveJarvis").textContent = data.text || `Selected ${data.name || voiceId}!`;
+              if (avatar.speakEnabled && data.audio_base64) {
+                await speakInBrowser(data.text, data.audio_base64, "happy", data.mime || "audio/mpeg");
+              }
+              return;
+            }
+          }
+        } catch (_) { }
+      }
       const isNeuralSample = Boolean(meta && meta.sample_url && !meta._browserVoice);
       const confirmMsg = isNeuralSample
         ? `Selected ${meta.flag} ${meta.name} (${meta.engine})! Preview playing — run locally (python main.py) for full live ${meta.name} replies.`
