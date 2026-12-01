@@ -168,12 +168,16 @@ def create_app(engine: JarvisEngine | None = None, start_background_tasks: bool 
     app.state.engine = jarvis_engine
     app.state.ws_manager = ws_manager
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    import inspect as _inspect
+
+    cors_kwargs: dict[str, Any] = {
+        "allow_origins": ["*"],
+        "allow_methods": ["*"],
+        "allow_headers": ["*"],
+    }
+    if "allow_private_network" in _inspect.signature(CORSMiddleware.__init__).parameters:
+        cors_kwargs["allow_private_network"] = True
+    app.add_middleware(CORSMiddleware, **cors_kwargs)
 
     @app.middleware("http")
     async def add_private_network_access_header(request, call_next):
