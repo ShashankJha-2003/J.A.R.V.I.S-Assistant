@@ -11,7 +11,7 @@
   const canvas = $("avatarCanvas");
   const ctx = canvas.getContext("2d");
 
-  const ASSET_VER = "33";
+  const ASSET_VER = "34";
   const TURNTABLE_COUNT = 72;
   const IS_STATIC_DEMO =
     Boolean(window.JARVIS_STATIC_MODE) ||
@@ -1190,7 +1190,7 @@
     const refreshVoices = () => {
       try {
         cachedBrowserVoices = window.speechSynthesis.getVoices() || [];
-      } catch (_) {}
+      } catch (_) { }
     };
     refreshVoices();
     window.speechSynthesis.onvoiceschanged = refreshVoices;
@@ -1208,7 +1208,7 @@
         const chosen = voices.find((v) => v.voiceURI === savedUri || v.name === savedUri);
         if (chosen) return chosen;
       }
-    } catch (_) {}
+    } catch (_) { }
     const isFemaleName = (n) => /female|swara|neerja|heera|kalpana|zira|samantha|aria|jenny|sonia|libby|natasha|ava|emma|veena/i.test(n);
     const isMaleName = (n) => /prabhat|madhur|ravi|hemant|male|ryan|daniel|george|andrew|guy|david|mark|arjun/i.test(n);
     const score = (v) => {
@@ -1270,7 +1270,7 @@
     // Do NOT pass "noopener" in features string, otherwise browsers return null even on success
     const win = window.open(url, "_blank");
     if (win) {
-      try { win.opener = null; } catch (_) {}
+      try { win.opener = null; } catch (_) { }
       return true;
     }
     // Popup blocker blocked auto-open (e.g. Hands-Free without recent click): trigger OS fallback + show button
@@ -1478,7 +1478,7 @@
             }
           );
         }
-      } catch (_) {}
+      } catch (_) { }
     }
 
     // Explicit Wikipedia lookup
@@ -1496,7 +1496,7 @@
             url: (sum.content_urls && sum.content_urls.desktop && sum.content_urls.desktop.page) || "",
           });
         }
-      } catch (_) {}
+      } catch (_) { }
     }
 
     // Live Conversational AI Chat (Pollinations anonymous GPT-OSS 20B — mirrors English/Hindi/Hinglish!)
@@ -1516,7 +1516,7 @@
           .trim();
         if (txt) return deliverStaticReply(txt, inferInterimExpression(txt) || "smiling", "live-ai");
       }
-    } catch (_) {}
+    } catch (_) { }
 
     return deliverStaticReply("Good point — tell me more! For full local PC control & cloned voice, run `python main.py` locally.", "smiling", "jarvis");
   }
@@ -2159,7 +2159,7 @@
           }),
         });
         return;
-      } catch (_) {}
+      } catch (_) { }
     }
     sendCommand("what's on my screen", "vision_btn");
   }
@@ -2172,7 +2172,7 @@
   }
   if ($("btnClearChat")) {
     $("btnClearChat").addEventListener("click", async () => {
-      await fetch("/api/history", { method: "DELETE" }).catch(() => {});
+      await fetch("/api/history", { method: "DELETE" }).catch(() => { });
       const list = $("chatMessages");
       if (list) list.innerHTML = "";
       appendChatMessage("assistant", "Chat cleared! Hey there — what's next?", "jarvis");
@@ -2265,7 +2265,7 @@
           : "Not detected";
       }
       syncLlmModalFields();
-    } catch (_) {}
+    } catch (_) { }
   }
 
   async function submitLlmConfig(testConnection) {
@@ -2302,7 +2302,7 @@
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(settingsPayload),
-        }).catch(() => {});
+        }).catch(() => { });
       }
       const res = await fetch("/api/llm/configure", {
         method: "POST",
@@ -2461,7 +2461,7 @@
       filtered.length > shown.length
         ? `<div class="voice-empty">Showing ${shown.length} of ${filtered.length} voices — type in the search bar above to find any language or name instantly.</div>`
         : IS_STATIC_DEMO
-          ? `<div class="voice-empty">Showing all voices installed in your browser. Run locally (<code>python main.py</code>) for <strong>42 Indian voices</strong> (Edge Neural, Piper Local ONNX, Google India, Windows Ravi/Heera &amp; Cloned) + 300+ global voices!</div>`
+          ? `<div class="voice-empty">Audition all <strong>20 bundled Indian neural voices</strong> (Prabhat, Pratham, Rohan, Kokoro Omega/Arjun/Kabir, Salman, Ravi, Punjabi &amp; more) + your browser voices right here! Run locally (<code>python main.py</code>) for all <strong>56 Indian voices</strong> (353 total) live on every reply.</div>`
           : "";
 
     listEl.innerHTML =
@@ -2471,7 +2471,7 @@
           const isLoading = v.id === voiceStudio.loadingId;
           const isPlaying = v.id === voiceStudio.playingId;
           const playLbl = isLoading
-            ? (String(v.id || "").startsWith("piper:") ? "⏳ Preparing..." : "⏳ Loading...")
+            ? (String(v.id || "").startsWith("piper:") || String(v.id || "").startsWith("kokoro:") ? "⏳ Preparing..." : "⏳ Loading...")
             : isPlaying
               ? "🔊 Playing..."
               : "▶ Play";
@@ -2497,21 +2497,73 @@
         .join("") + extraNote;
   }
 
+  async function playUrlWithLipSync(url, text, expression = "smiling", onEndedCb = null) {
+    stopBrowserAudio();
+    avatar.pausedForSpeech = true;
+    avatar.agcPeakRms = 0.16;
+    avatar.videoLips.reelPos = 0;
+    avatar.videoLips.silenceSec = 0;
+    stopRecognitionOnly();
+    if (expression) setExpression(expression, 10000);
+    setState("speaking");
+
+    const onDone = () => {
+      avatar.ttsAnalyser = null;
+      avatar.activeAudioEl = null;
+      avatar.pausedForSpeech = false;
+      avatar.exprHoldUntil = performance.now() + 2400;
+      if (avatar.state === "speaking") setState("idle");
+      if (onEndedCb) onEndedCb();
+      if (avatar.handsFree) startRecognition({ continuous: true });
+    };
+
+    try {
+      const audio = new Audio(url);
+      audio.crossOrigin = "anonymous";
+      avatar.activeAudioEl = audio;
+      const ac = ensureAudioContext();
+      const src = ac.createMediaElementSource(audio);
+      const analyser = ac.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.50;
+      src.connect(analyser);
+      analyser.connect(ac.destination);
+      avatar.ttsAnalyser = analyser;
+      avatar.timeBuf = new Uint8Array(analyser.fftSize);
+      audio.onended = onDone;
+      audio.onerror = () => speakFallbackSynth(text, onDone);
+      await audio.play();
+    } catch (_) {
+      speakFallbackSynth(text, onDone);
+    }
+  }
+
   async function loadAllVoices() {
     const listEl = $("voiceList");
     if (listEl && !voiceStudio.voices.length) {
       listEl.innerHTML = `<div class="voice-empty">Loading all available neural voices...</div>`;
     }
     if (IS_STATIC_DEMO) {
-      voiceStudio.voices = buildBrowserVoiceCatalog();
+      let bundled = [];
+      try {
+        const res = await fetch(`./voice_samples/catalog.json?v=${ASSET_VER}`);
+        if (res.ok) bundled = await res.json();
+      } catch (_) { }
+      const browserList = buildBrowserVoiceCatalog();
+      const seenIds = new Set(bundled.map((v) => v.id));
+      voiceStudio.voices = [
+        ...bundled,
+        ...browserList.filter((v) => !seenIds.has(v.id)),
+      ];
       try {
         const saved = localStorage.getItem("jarvis_static_voice_uri");
         if (saved) voiceStudio.activeVoice = saved;
+        else if (bundled.length) voiceStudio.activeVoice = bundled[0].id;
         else {
           const def = pickIndianMaleBrowserVoice(false);
           if (def) voiceStudio.activeVoice = def.voiceURI || def.name;
         }
-      } catch (_) {}
+      } catch (_) { }
       if (!voiceStudio.voices.some((v) => v.accent === "Indian")) {
         voiceStudio.filter = "all";
         document.querySelectorAll(".voice-filter-pill").forEach((p) => p.classList.toggle("active", p.dataset.filter === "all"));
@@ -2552,6 +2604,18 @@
     stopBrowserAudio();
     const meta = voiceStudio.voices.find((v) => v.id === voiceId);
     const customLine = $("voiceSampleInput") ? $("voiceSampleInput").value.trim() : "";
+
+    if (IS_STATIC_DEMO && meta && meta.sample_url && !customLine) {
+      const text = meta.sample || `Hey there! I'm ${meta.name}.`;
+      voiceStudio.playingId = voiceId;
+      renderVoiceStudio();
+      $("liveJarvis").textContent = `🎧 ${meta.flag} ${meta.name} (${meta.engine}): "${text}"`;
+      await playUrlWithLipSync(`${meta.sample_url}?v=${ASSET_VER}`, text, "smiling", () => {
+        voiceStudio.playingId = null;
+        renderVoiceStudio();
+      });
+      return;
+    }
 
     if (IS_STATIC_DEMO || (meta && meta._browserVoice)) {
       const text = customLine || (meta && meta.sample) || "Hey there! How does this voice sound?";
@@ -2624,17 +2688,24 @@
       voiceStudio.activeVoice = voiceId;
       try {
         localStorage.setItem("jarvis_static_voice_uri", voiceId);
-      } catch (_) {}
+      } catch (_) { }
       updateVoiceHeaderPills();
       renderVoiceStudio();
-      const confirmMsg = `Selected ${meta ? meta.name : voiceId} as your favourite voice!`;
+      const isNeuralSample = Boolean(meta && meta.sample_url && !meta._browserVoice);
+      const confirmMsg = isNeuralSample
+        ? `Selected ${meta.flag} ${meta.name} (${meta.engine})! Preview playing — run locally (python main.py) for full live ${meta.name} replies.`
+        : `Selected ${meta ? meta.name : voiceId} as your favourite voice!`;
       $("liveJarvis").textContent = confirmMsg;
       if (avatar.speakEnabled) {
-        setExpression("happy", 6000);
-        setState("speaking");
-        speakFallbackSynth(confirmMsg, () => {
-          if (avatar.state === "speaking") setState("idle");
-        }, meta ? meta._browserVoice : null);
+        if (isNeuralSample) {
+          await playUrlWithLipSync(`${meta.sample_url}?v=${ASSET_VER}`, confirmMsg, "happy");
+        } else {
+          setExpression("happy", 6000);
+          setState("speaking");
+          speakFallbackSynth(confirmMsg, () => {
+            if (avatar.state === "speaking") setState("idle");
+          }, meta ? meta._browserVoice : null);
+        }
       }
       return;
     }
