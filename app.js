@@ -11,7 +11,7 @@
   const canvas = $("avatarCanvas");
   const ctx = canvas.getContext("2d");
 
-  const ASSET_VER = "37";
+  const ASSET_VER = "38";
   const TURNTABLE_COUNT = 72;
   const IS_STATIC_DEMO =
     Boolean(window.JARVIS_STATIC_MODE) ||
