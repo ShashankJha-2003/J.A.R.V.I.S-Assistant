@@ -303,7 +303,8 @@ def register_developer_skills(registry: SkillRegistry) -> None:
     )
     def switch_persona(ctx: SkillContext, persona: str) -> SkillResult:
         prof = get_persona(persona)
-        ctx.config.apply_runtime_updates({"persona": prof.name, "edge_tts_voice": prof.edge_voice})
+        # Preserve the user's chosen default/favourite voice; only update persona tone
+        ctx.config.apply_runtime_updates({"persona": prof.name})
         return SkillResult(
             ok=True,
             message=f"Switched to {prof.label} mode — {prof.description}",

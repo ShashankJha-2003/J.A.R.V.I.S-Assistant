@@ -102,7 +102,7 @@ class VisionFrameRequest(BaseModel):
 
 class VoicePreviewRequest(BaseModel):
     voice: str = Field(..., min_length=3, max_length=100)
-    text: str = Field(default="", max_length=400)
+    text: str = Field(default="", max_length=1600)
     rate: str | None = None
     pitch: str | None = None
 
@@ -174,6 +174,12 @@ def create_app(engine: JarvisEngine | None = None, start_background_tasks: bool 
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def add_private_network_access_header(request, call_next):
+        resp = await call_next(request)
+        resp.headers["Access-Control-Allow-Private-Network"] = "true"
+        return resp
 
     @app.middleware("http")
     async def no_cache_static(request, call_next):
@@ -494,7 +500,7 @@ def create_app(engine: JarvisEngine | None = None, start_background_tasks: bool 
     async def websocket_hud(ws: WebSocket) -> None:
         await ws_manager.connect(ws)
         try:
-            hello_payload = {**jarvis_engine.get_status(), "ui_version": 39}
+            hello_payload = {**jarvis_engine.get_status(), "ui_version": 40}
             await ws.send_text(json.dumps({"type": "hello", "payload": hello_payload}, ensure_ascii=False, default=str))
             while True:
                 msg = await ws.receive_json()
