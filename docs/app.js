@@ -11,7 +11,7 @@
   const canvas = $("avatarCanvas");
   const ctx = canvas.getContext("2d");
 
-  const ASSET_VER = "34";
+  const ASSET_VER = "35";
   const TURNTABLE_COUNT = 72;
   const IS_STATIC_DEMO =
     Boolean(window.JARVIS_STATIC_MODE) ||
@@ -2242,7 +2242,7 @@
       if (st && st.config && $("llmVoiceSelect")) {
         $("llmVoiceSelect").value = st.config.cloned_voice_enabled
           ? "cloned"
-          : (st.config.edge_tts_voice || "en-IN-PrabhatNeural");
+          : (st.config.edge_tts_voice || "piper:hi_IN-pratham-medium");
       }
       if (diag.active) {
         updateBrainBadge(diag.active);
@@ -2347,7 +2347,7 @@
   // =========================================================================
   const voiceStudio = {
     voices: [],
-    activeVoice: "en-IN-PrabhatNeural",
+    activeVoice: "piper:hi_IN-pratham-medium",
     filter: "Indian",
     query: "",
     loadingId: null,
@@ -2556,7 +2556,7 @@
         ...browserList.filter((v) => !seenIds.has(v.id)),
       ];
       try {
-        const saved = localStorage.getItem("jarvis_static_voice_uri");
+        const saved = localStorage.getItem("jarvis_static_voice_uri_v35");
         if (saved) voiceStudio.activeVoice = saved;
         else if (bundled.length) voiceStudio.activeVoice = bundled[0].id;
         else {
@@ -2688,6 +2688,7 @@
       voiceStudio.activeVoice = voiceId;
       try {
         localStorage.setItem("jarvis_static_voice_uri", voiceId);
+        localStorage.setItem("jarvis_static_voice_uri_v35", voiceId);
       } catch (_) { }
       updateVoiceHeaderPills();
       renderVoiceStudio();

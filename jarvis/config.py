@@ -95,8 +95,8 @@ class JarvisConfig:
     tts_engine: str = "auto"  # auto | cloned | edge | elevenlabs | cartesia | piper | kokoro | pyttsx3 | none
     cloned_voice_enabled: bool = False
     cloned_voice_path: Path = field(default_factory=lambda: PROJECT_ROOT / "My Voice.mpeg")
-    edge_tts_voice: str = "en-IN-PrabhatNeural"
-    hindi_tts_voice: str = "hi-IN-MadhurNeural"
+    edge_tts_voice: str = "piper:hi_IN-pratham-medium"
+    hindi_tts_voice: str = "piper:hi_IN-pratham-medium"
     edge_tts_rate: str = "+0%"
     edge_tts_pitch: str = "+0Hz"
     elevenlabs_api_key: str = ""
@@ -364,8 +364,8 @@ class JarvisConfig:
             tts_engine=os.getenv("JARVIS_TTS_ENGINE", "auto").strip().lower(),
             cloned_voice_enabled=_env_bool("JARVIS_CLONED_VOICE_ENABLED", False),
             cloned_voice_path=_resolve_path("JARVIS_CLONED_VOICE_PATH", "My Voice.mpeg"),
-            edge_tts_voice=os.getenv("JARVIS_EDGE_TTS_VOICE", "en-IN-PrabhatNeural").strip(),
-            hindi_tts_voice=os.getenv("JARVIS_HINDI_TTS_VOICE", "hi-IN-MadhurNeural").strip(),
+            edge_tts_voice=os.getenv("JARVIS_EDGE_TTS_VOICE", "piper:hi_IN-pratham-medium").strip(),
+            hindi_tts_voice=os.getenv("JARVIS_HINDI_TTS_VOICE", "piper:hi_IN-pratham-medium").strip(),
             edge_tts_rate=os.getenv("JARVIS_EDGE_TTS_RATE", "+0%").strip(),
             edge_tts_pitch=os.getenv("JARVIS_EDGE_TTS_PITCH", "+0Hz").strip(),
             elevenlabs_api_key=os.getenv("ELEVENLABS_API_KEY", "").strip(),

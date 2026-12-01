@@ -28,9 +28,9 @@ from jarvis.voice.tts import TTSEngine
 OUT_DIR = ROOT / "jarvis" / "web" / "static" / "voice_samples"
 
 FLAGSHIP_STATIC_IDS: list[str] = [
+    "piper:hi_IN-pratham-medium",
     "en-IN-PrabhatNeural",
     "hi-IN-MadhurNeural",
-    "piper:hi_IN-pratham-medium",
     "piper:hi_IN-rohan-medium",
     "kokoro:hm_omega",
     "kokoro:hm_psi",

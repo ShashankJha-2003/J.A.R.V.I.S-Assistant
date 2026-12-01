@@ -67,10 +67,10 @@ _KOKORO_BLENDS: dict[str, tuple[str, float, str, str]] = {
 
 
 FEATURED_NEURAL_VOICES: list[dict[str, Any]] = [
-    # --- Top Indian Male & Female Voices (Edge Neural + Kokoro 82M + Piper ONNX + Google India + Windows Offline) ---
+    # --- Top Indian Male & Female Voices (Pratham Default + Edge Neural + Kokoro 82M + Piper ONNX + Google India + Windows Offline) ---
+    {"id": "piper:hi_IN-pratham-medium", "name": "Pratham (Piper)", "gender": "Male", "locale": "hi-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Piper Local", "style": "Default Voice — Warm local ONNX neural Indian Hindi & Hinglish male (100% offline)", "sample": "नमस्ते भाई! मैं प्रथम हूँ — बताइए आज क्या काम करना है?"},
     {"id": "en-IN-PrabhatNeural", "name": "Prabhat", "gender": "Male", "locale": "en-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Edge Neural", "style": "Flagship warm, clear Indian English studio male", "sample": "Hey there! I'm Prabhat — your Indian male voice for J.A.R.V.I.S. How does this sound?"},
     {"id": "hi-IN-MadhurNeural", "name": "Madhur", "gender": "Male", "locale": "hi-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Edge Neural", "style": "Natural conversational Hindi & Hinglish male", "sample": "नमस्ते भाई! सब बढ़िया चल रहा है — ये आवाज़ कैसी लग रही है?"},
-    {"id": "piper:hi_IN-pratham-medium", "name": "Pratham (Piper)", "gender": "Male", "locale": "hi-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Piper Local", "style": "Warm local ONNX neural Hindi & Hinglish male (100% offline)", "sample": "नमस्ते भाई! मैं प्रथम हूँ — बताइए आज क्या काम करना है?"},
     {"id": "piper:hi_IN-rohan-medium", "name": "Rohan (Piper)", "gender": "Male", "locale": "hi-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Piper Local", "style": "Crisp local ONNX neural Hindi & Hinglish male (100% offline)", "sample": "नमस्ते दोस्त! मैं रोहन हूँ — यह लोकल न्यूरल आवाज़ कैसी लग रही है?"},
     {"id": "kokoro:hm_omega", "name": "Omega (Kokoro Hindi)", "gender": "Male", "locale": "hi-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Kokoro 82M", "style": "Rich local 82M neural Hindi male (24kHz offline CPU)", "sample": "नमस्ते भाई! मैं कोकोरो ओमेगा हूँ — यह हिंदी न्यूरल आवाज़ कैसी लग रही है?"},
     {"id": "kokoro:hm_psi", "name": "Psi (Kokoro Hindi)", "gender": "Male", "locale": "hi-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Kokoro 82M", "style": "Smooth local 82M neural Hindi male (24kHz offline CPU)", "sample": "नमस्ते दोस्त! मैं साई हूँ — आज मैं आपकी क्या मदद कर सकता हूँ?"},
@@ -631,7 +631,7 @@ class TTSEngine:
         effective_voice = (
             voice_override
             if voice_override
-            else ("cloned" if use_cloner else (self.config.edge_tts_voice or "en-IN-PrabhatNeural"))
+            else ("cloned" if use_cloner else (self.config.edge_tts_voice or "piper:hi_IN-pratham-medium"))
         )
 
         # Route Piper Local ONNX Neural Indian voices (`piper:hi_IN-rohan-medium`, etc.)

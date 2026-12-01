@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>J.A.R.V.I.S. — Interactive 360° Living Voice Avatar</title>
-  <link rel="stylesheet" href="/static/styles.css?v=34" />
+  <link rel="stylesheet" href="/static/styles.css?v=35" />
 </head>
 <body>
   <!-- Full-Viewport Canvas: Face 360° | Liquid Glass Orb | Spatial Halo | Floating Pill -->
@@ -105,9 +105,9 @@
         <label class="llm-field">
           <span>Assistant Voice</span>
           <select id="llmVoiceSelect">
-            <option value="en-IN-PrabhatNeural">🇮🇳 Indian Male — Prabhat &amp; Madhur (Default)</option>
+            <option value="piper:hi_IN-pratham-medium" selected>🇮🇳 Indian Male — Pratham (Piper Default)</option>
+            <option value="en-IN-PrabhatNeural">🇮🇳 Indian English Male — Prabhat Neural</option>
             <option value="hi-IN-MadhurNeural">🇮🇳 Hindi / Hinglish Male — Madhur Neural</option>
-            <option value="piper:hi_IN-pratham-medium">🇮🇳 Hindi Male — Pratham (Piper Local Neural)</option>
             <option value="piper:hi_IN-rohan-medium">🇮🇳 Hindi Male — Rohan (Piper Local Neural)</option>
             <option value="kokoro:hm_omega">🇮🇳 Hindi Male — Omega (Kokoro 82M Local)</option>
             <option value="kokoro:hm_psi">🇮🇳 Hindi Male — Psi (Kokoro 82M Local)</option>
@@ -258,7 +258,7 @@
         <span>🎧</span>
         <span>All Voices</span>
         <span class="voice-count-pill" id="voiceCountPill">0</span>
-        <span class="voice-active-pill" id="voiceActivePill">🇮🇳 Prabhat</span>
+        <span class="voice-active-pill" id="voiceActivePill">🇮🇳 Pratham (Piper)</span>
       </div>
       <div class="chat-head-actions">
         <button class="bento-close" id="btnCloseVoices" title="Close Voices (Esc)">×</button>
@@ -307,6 +307,6 @@
     <div class="voice-list" id="voiceList"></div>
   </aside>
 
-  <script src="/static/app.js?v=34"></script>
+  <script src="/static/app.js?v=35"></script>
 </body>
 </html>

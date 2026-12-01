@@ -233,8 +233,9 @@ def test_advanced_api_endpoints_mcp_turn_and_status(tmp_path: Path) -> None:
         mcp_st = client.get("/api/mcp/servers").json()
         assert mcp_st["protocol"] == "MCP JSON-RPC 2.0"
 
-        # All Voices Studio API (catalog + multi-engine Indian voices incl. Prabhat, Kokoro 82M, Piper, Google India)
+        # All Voices Studio API (Pratham Piper strict default + all 56 Indian voices switchable)
         v_list = client.get("/api/voices").json()
+        assert v_list["active_voice"] == "piper:hi_IN-pratham-medium"
         assert v_list["total"] >= 45
         indian_voices = [v for v in v_list["voices"] if v.get("accent") == "Indian"]
         assert len(indian_voices) >= 45
