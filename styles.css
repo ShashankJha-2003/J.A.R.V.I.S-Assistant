@@ -11,17 +11,15 @@
   --font-mono: "Cascadia Code", "Consolas", monospace;
 
   /* --- Dark Futuristic Command-Lab Backdrop Controls (easy to tweak) --- */
-  --lab-blur: 3.2px;          /* Subtle cinematic DOF blur (2px = crisp, 8px+ = dreamy bokeh) */
-  --lab-brightness: 0.86;     /* Room exposure matched to graded portrait (0.55 - 1.00) */
-  --lab-saturate: 0.90;       /* Cool slate-cyan architectural tone (0.60 - 1.15) */
-  --lab-contrast: 1.04;
+  --lab-blur: 3px;            /* Subtle cinematic DOF blur (2px = crisp, 8px+ = dreamy bokeh) */
+  --lab-brightness: 0.90;     /* Room exposure (0.55 = ultra moody, 1.00 = full lab lighting) */
+  --lab-saturate: 0.94;       /* Cool slate-cyan architectural tone (0.60 - 1.15) */
+  --lab-contrast: 1.06;
   --lab-scale: 1.015;         /* Wide-angle framing (minimal overscan so full desks & walls show) */
   --lab-parallax-x: 0px;
   --lab-parallax-y: 0px;
   --lab-audio-boost: 0;       /* Live 0..1 audio-reactive ambient glow while speaking */
   --lab-scrim-opacity: 0.90;  /* Bottom gradient scrim opacity behind subtitles & dock */
-  /* Portrait-to-lab contrast/color match (applied when Lab backdrop is ON) */
-  --avatar-lab-filter: brightness(0.87) contrast(0.95) saturate(0.86);
 }
 
 * {
@@ -56,7 +54,7 @@ body {
 .lab-photo {
   position: absolute;
   inset: -0.5%;
-  background-image: url("./bg/command_lab.jpg?v=39");
+  background-image: url("./bg/command_lab.jpg?v=41");
   background-size: cover;
   background-position: 50% 48%;
   background-repeat: no-repeat;
