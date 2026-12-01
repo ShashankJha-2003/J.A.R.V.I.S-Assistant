@@ -11,7 +11,10 @@
   const canvas = $("avatarCanvas");
   const ctx = canvas.getContext("2d");
 
-  const ASSET_VER = "38";
+  const ASSET_VER = "39";
+  const AVATAR_LAB_FILTER =
+    getComputedStyle(document.documentElement).getPropertyValue("--avatar-lab-filter").trim() ||
+    "brightness(0.87) contrast(0.95) saturate(0.86)";
   const TURNTABLE_COUNT = 72;
   const IS_STATIC_DEMO =
     Boolean(window.JARVIS_STATIC_MODE) ||
@@ -1083,19 +1086,60 @@
     const imgL = (pw - finalW) / 2;
     const imgT = (ph - finalH) / 2;
 
+    // 2c. Real-Time Cinema Contrast & Cool-Lab Color Integration (matches portrait black-floor, temperature & overhead LED wrap to the lab room!)
+    if (avatar.labBgEnabled) {
+      pCtx.save();
+      // Cool-slate temperature harmonize (tames warm studio skew on skin & leather so it sits inside the room)
+      pCtx.globalCompositeOperation = "multiply";
+      pCtx.fillStyle = "rgba(224, 240, 248, 0.24)";
+      pCtx.fillRect(0, 0, pw, ph);
+
+      // Lift pure neutral shadow floor slightly to exact cool lab slate (#0a1014)
+      pCtx.globalCompositeOperation = "lighten";
+      pCtx.fillStyle = "rgb(10, 16, 20)";
+      pCtx.fillRect(0, 0, pw, ph);
+
+      // Subtle overhead cool LED strip spill across hair, brow & shoulder tops
+      pCtx.globalCompositeOperation = "screen";
+      const ledSpill = pCtx.createLinearGradient(0, imgT, 0, imgT + finalH * 0.82);
+      ledSpill.addColorStop(0.00, "rgba(116, 178, 204, 0.10)");
+      ledSpill.addColorStop(0.45, "rgba(104, 166, 192, 0.045)");
+      ledSpill.addColorStop(1.00, "rgba(0, 0, 0, 0)");
+      pCtx.fillStyle = ledSpill;
+      pCtx.fillRect(0, 0, pw, ph);
+
+      // Outer-silhouette cool ambient light-wrap (VFX rim wrap on outer cheeks/ears/shoulders)
+      pCtx.globalCompositeOperation = "source-atop";
+      pCtx.save();
+      pCtx.translate(pw * 0.50, imgT + finalH * 0.46);
+      const wrapRx = finalW * 0.46;
+      const wrapRy = finalH * 0.49;
+      pCtx.scale(1, wrapRy / wrapRx);
+      const wrapGrad = pCtx.createRadialGradient(0, 0, wrapRx * 0.54, 0, 0, wrapRx * 1.15);
+      wrapGrad.addColorStop(0.00, "rgba(70, 118, 136, 0)");
+      wrapGrad.addColorStop(0.62, "rgba(70, 118, 136, 0.06)");
+      wrapGrad.addColorStop(1.00, "rgba(70, 118, 136, 0.16)");
+      pCtx.fillStyle = wrapGrad;
+      pCtx.beginPath();
+      pCtx.arc(0, 0, wrapRx * 1.18, 0, Math.PI * 2);
+      pCtx.fill();
+      pCtx.restore();
+      pCtx.restore();
+    }
+
     pCtx.globalCompositeOperation = "destination-in";
 
-    // Layer 1: Wide bust-centered corner-dissolve oval — keeps face, collar, zippers & leather shoulders rich while rounding all 4 corners!
+    // Layer 1: Wide bust-centered corner-dissolve oval — keeps face, collar, zippers & leather shoulders rich while eliminating studio halo!
     pCtx.save();
     pCtx.translate(pw * 0.50, imgT + finalH * 0.51);
-    const ellRx = finalW * 0.61;
-    const ellRy = finalH * 0.62;
+    const ellRx = finalW * (avatar.labBgEnabled ? 0.555 : 0.61);
+    const ellRy = finalH * (avatar.labBgEnabled ? 0.59 : 0.62);
     pCtx.scale(1, ellRy / ellRx);
-    const ellGrad = pCtx.createRadialGradient(0, 0, ellRx * 0.64, 0, 0, ellRx);
+    const ellGrad = pCtx.createRadialGradient(0, 0, ellRx * (avatar.labBgEnabled ? 0.58 : 0.64), 0, 0, ellRx);
     ellGrad.addColorStop(0.00, "rgba(255,255,255,1)");
     ellGrad.addColorStop(0.32, "rgba(255,255,255,0.92)");
-    ellGrad.addColorStop(0.60, "rgba(255,255,255,0.64)");
-    ellGrad.addColorStop(0.82, "rgba(255,255,255,0.26)");
+    ellGrad.addColorStop(0.60, "rgba(255,255,255,0.62)");
+    ellGrad.addColorStop(0.82, "rgba(255,255,255,0.24)");
     ellGrad.addColorStop(0.94, "rgba(255,255,255,0.05)");
     ellGrad.addColorStop(1.00, "rgba(255,255,255,0)");
     pCtx.fillStyle = ellGrad;
@@ -1105,7 +1149,7 @@
     pCtx.restore();
 
     // Layer 2: Lower-hem mist taper — preserves full upper leather jacket & chest, then melts bottom smoothly into studio floor
-    const botGrad = pCtx.createLinearGradient(0, imgT + finalH * 0.76, 0, imgT + finalH * 0.99);
+    const botGrad = pCtx.createLinearGradient(0, imgT + finalH * 0.74, 0, imgT + finalH * 0.99);
     botGrad.addColorStop(0.00, "rgba(255,255,255,1)");
     botGrad.addColorStop(0.28, "rgba(255,255,255,0.88)");
     botGrad.addColorStop(0.58, "rgba(255,255,255,0.52)");
@@ -1115,27 +1159,34 @@
     pCtx.fillRect(0, 0, pw, ph);
 
     // Layer 3: Gentle top & outer-shoulder edge feather so jacket sleeves melt seamlessly with zero photo boundary
-    const topGrad = pCtx.createLinearGradient(0, imgT, 0, imgT + finalH * 0.07);
+    const topGrad = pCtx.createLinearGradient(0, imgT, 0, imgT + finalH * 0.08);
     topGrad.addColorStop(0.00, "rgba(255,255,255,0)");
     topGrad.addColorStop(0.45, "rgba(255,255,255,0.68)");
     topGrad.addColorStop(1.00, "rgba(255,255,255,1)");
     pCtx.fillStyle = topGrad;
     pCtx.fillRect(0, 0, pw, ph);
 
+    const sideIn = avatar.labBgEnabled ? 0.185 : 0.165;
     const sideGrad = pCtx.createLinearGradient(imgL, 0, imgL + finalW, 0);
     sideGrad.addColorStop(0.00, "rgba(255,255,255,0)");
-    sideGrad.addColorStop(0.035, "rgba(255,255,255,0.14)");
-    sideGrad.addColorStop(0.095, "rgba(255,255,255,0.64)");
-    sideGrad.addColorStop(0.165, "rgba(255,255,255,1)");
-    sideGrad.addColorStop(0.835, "rgba(255,255,255,1)");
-    sideGrad.addColorStop(0.905, "rgba(255,255,255,0.64)");
-    sideGrad.addColorStop(0.965, "rgba(255,255,255,0.14)");
+    sideGrad.addColorStop(0.04, "rgba(255,255,255,0.12)");
+    sideGrad.addColorStop(0.105, "rgba(255,255,255,0.62)");
+    sideGrad.addColorStop(sideIn, "rgba(255,255,255,1)");
+    sideGrad.addColorStop(1 - sideIn, "rgba(255,255,255,1)");
+    sideGrad.addColorStop(0.895, "rgba(255,255,255,0.62)");
+    sideGrad.addColorStop(0.96, "rgba(255,255,255,0.12)");
     sideGrad.addColorStop(1.00, "rgba(255,255,255,0)");
     pCtx.fillStyle = sideGrad;
     pCtx.fillRect(0, 0, pw, ph);
     pCtx.globalCompositeOperation = "source-over";
 
+    // Match foreground portrait exposure/contrast/saturation seamlessly to the dim command-lab dynamic range
+    ctx.save();
+    if (avatar.labBgEnabled) {
+      ctx.filter = AVATAR_LAB_FILTER;
+    }
     ctx.drawImage(portraitCanvas, fgCx - pw / 2, fgTop - (ph - finalH) / 2, pw, ph);
+    ctx.restore();
 
     // 3. Clean Horizontal Voice Wave Bar Clearly Above State Chip
     const stageEl = document.querySelector(".voice-stage");
