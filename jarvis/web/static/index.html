@@ -4,18 +4,28 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>J.A.R.V.I.S. — Interactive 360° Living Voice Avatar</title>
-  <link rel="stylesheet" href="/static/styles.css?v=35" />
+  <link rel="stylesheet" href="/static/styles.css?v=36" />
 </head>
-<body>
+<body data-ui-mode="face" data-jarvis-state="idle">
+  <!-- Cinematic Out-of-Focus Dark Futuristic Command-Lab Backdrop (z-index: 0) -->
+  <div class="lab-backdrop" id="labBackdrop" aria-hidden="true">
+    <div class="lab-photo" id="labPhoto"></div>
+    <div class="lab-state-wash" id="labStateWash"></div>
+    <div class="lab-vignette"></div>
+    <div class="lab-bottom-scrim"></div>
+  </div>
+
   <!-- Full-Viewport Canvas: Face 360° | Liquid Glass Orb | Spatial Halo | Floating Pill -->
   <canvas id="avatarCanvas" aria-label="J.A.R.V.I.S. Real-Time Voice Interface"></canvas>
 
-  <!-- Subtle Top-Left Visual Mode Switcher -->
+  <!-- Subtle Top-Left Visual Mode Switcher + Command-Lab Backdrop Toggle -->
   <div class="mode-switcher" id="modeSwitcher" role="tablist" aria-label="Visual Mode">
     <button class="mode-pill active" data-mode="face">Face 360°</button>
     <button class="mode-pill" data-mode="orb">Liquid Orb</button>
     <button class="mode-pill" data-mode="halo">Spatial Halo</button>
     <button class="mode-pill" data-mode="pill">Floating Pill</button>
+    <span class="mode-sep" aria-hidden="true"></span>
+    <button class="mode-pill lab-toggle active" id="btnLabBgToggle" type="button" title="Toggle Out-of-Focus Command-Lab Background">🏛 Lab</button>
   </div>
 
   <!-- Subtle Top-Right AI Brain Status & Live LLM Setup Trigger -->
@@ -307,6 +317,6 @@
     <div class="voice-list" id="voiceList"></div>
   </aside>
 
-  <script src="/static/app.js?v=35"></script>
+  <script src="/static/app.js?v=36"></script>
 </body>
 </html>

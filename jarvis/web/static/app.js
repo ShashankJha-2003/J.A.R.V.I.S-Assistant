@@ -11,7 +11,7 @@
   const canvas = $("avatarCanvas");
   const ctx = canvas.getContext("2d");
 
-  const ASSET_VER = "35";
+  const ASSET_VER = "36";
   const TURNTABLE_COUNT = 72;
   const IS_STATIC_DEMO =
     Boolean(window.JARVIS_STATIC_MODE) ||
@@ -125,6 +125,15 @@
 
     // Visual UI Mode: 'face' | 'orb' | 'halo' | 'pill'
     uiMode: "face",
+    labBgEnabled: true,
+    parallax: {
+      targetX: 0,
+      targetY: 0,
+      bgX: 0, bgXVel: 0,
+      bgY: 0, bgYVel: 0,
+      fgX: 0, fgXVel: 0,
+      fgY: 0, fgYVel: 0,
+    },
     cardTimer: null,
     lastOpenedUrl: "",
     lastOpenedAt: 0,
@@ -306,6 +315,7 @@
 
   function setState(newState) {
     avatar.state = newState || "idle";
+    document.body.dataset.jarvisState = avatar.state;
     const labels = {
       idle: avatar.handsFree ? "HANDS-FREE READY" : "STANDBY",
       listening: "LISTENING...",
@@ -524,6 +534,20 @@
     springStep(avatar.anim, "zoom", 1 + (prof.zoom - 1 + breathZoom + avatar.anim.audioLevel * 0.0035) * postureFactor, 0.40, dt);
     springStep(avatar.anim, "x", (prof.driftX + swayX) * postureFactor, 0.42, dt);
     springStep(avatar.anim, "y", (prof.driftY + breathY + speakLift + laughMotion + avatar.anim.nod) * postureFactor, 0.32, dt);
+
+    // 6. Gentle 2.5D Mouse/Gaze Depth Parallax (background drifts slower than foreground portrait)
+    const p = avatar.parallax;
+    const pxActive = avatar.isDragging ? 0 : 1;
+    // Background moves subtly opposite gaze (-12px..+12px), foreground leads slightly (+5px..-5px)
+    springStep(p, "bgX", -p.targetX * 12.0 * (avatar.labBgEnabled ? 1 : 0), 0.38, dt);
+    springStep(p, "bgY", -p.targetY * 7.5 * (avatar.labBgEnabled ? 1 : 0), 0.38, dt);
+    springStep(p, "fgX", p.targetX * 5.2 * pxActive * frontFactor, 0.28, dt);
+    springStep(p, "fgY", p.targetY * 3.0 * pxActive * frontFactor, 0.28, dt);
+
+    const rootStyle = document.documentElement.style;
+    rootStyle.setProperty("--lab-parallax-x", `${p.bgX.toFixed(2)}px`);
+    rootStyle.setProperty("--lab-parallax-y", `${p.bgY.toFixed(2)}px`);
+    rootStyle.setProperty("--lab-audio-boost", avatar.anim.audioLevel.toFixed(3));
   }
 
   // =========================================================================
@@ -915,10 +939,11 @@
 
     if (avatar.uiMode !== "face") {
       ctx.clearRect(0, 0, vw, vh);
-      const midY = vh * 0.42;
-      if (avatar.uiMode === "orb") renderLiquidOrb(cx, midY, prof);
-      else if (avatar.uiMode === "halo") renderSpatialHalo(cx, midY, prof);
-      else renderFloatingPill(cx, midY, prof);
+      const midX = cx + avatar.parallax.fgX * 1.15;
+      const midY = vh * 0.42 + avatar.parallax.fgY * 1.15;
+      if (avatar.uiMode === "orb") renderLiquidOrb(midX, midY, prof);
+      else if (avatar.uiMode === "halo") renderSpatialHalo(midX, midY, prof);
+      else renderFloatingPill(midX, midY, prof);
       requestAnimationFrame(render);
       return;
     }
@@ -929,17 +954,52 @@
     const finalH = baseW / aspect;
     const finalW = baseW;
     const portraitTop = Math.max(8, (vh - 180 - finalH) * 0.42);
-    const cy = portraitTop + finalH * 0.44;
+    const fgCx = cx + avatar.parallax.fgX;
+    const fgTop = portraitTop + avatar.parallax.fgY;
+    const cy = fgTop + finalH * 0.44;
 
     ctx.clearRect(0, 0, vw, vh);
 
-    // 1. Subtle Ambient Studio Rim Glow Behind Head & Shoulders
-    const bgGlow = ctx.createRadialGradient(cx, cy, finalW * 0.2, cx, cy, finalW * 0.95);
-    bgGlow.addColorStop(0, `rgba(${prof.rgb}, ${0.08 + avatar.anim.audioLevel * 0.15})`);
-    bgGlow.addColorStop(0.55, `rgba(${prof.rgb}, 0.025)`);
-    bgGlow.addColorStop(1, "rgba(0, 0, 0, 0)");
-    ctx.fillStyle = bgGlow;
-    ctx.fillRect(0, 0, vw, vh);
+    // 1. Cinematic Cool-Slate Lab Rim Light + State-Reactive Halo Behind Head & Shoulders
+    const stateRgb =
+      avatar.state === "listening"
+        ? "56, 189, 248"
+        : avatar.state === "processing" || avatar.state === "executing"
+          ? "167, 139, 250"
+          : avatar.state === "speaking"
+            ? "45, 212, 191"
+            : prof.rgb;
+
+    // 1a. Soft cool-slate architectural rim light around head & upper shoulders
+    ctx.save();
+    ctx.translate(fgCx, fgTop + finalH * 0.43);
+    ctx.scale(1.08, 1.0);
+    const rimR = finalW * 0.62;
+    const rimGlow = ctx.createRadialGradient(0, 0, rimR * 0.24, 0, 0, rimR);
+    rimGlow.addColorStop(0.0, `rgba(158, 206, 232, ${0.13 + avatar.anim.audioLevel * 0.08})`);
+    rimGlow.addColorStop(0.45, `rgba(${stateRgb}, ${0.095 + avatar.anim.audioLevel * 0.14})`);
+    rimGlow.addColorStop(0.78, `rgba(${stateRgb}, 0.025)`);
+    rimGlow.addColorStop(1.0, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = rimGlow;
+    ctx.beginPath();
+    ctx.arc(0, 0, rimR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // 1b. Subtle wide shoulder backlight separating leather jacket cleanly from dark lab wall
+    ctx.save();
+    ctx.translate(fgCx, fgTop + finalH * 0.66);
+    ctx.scale(1.38, 0.72);
+    const shR = finalW * 0.46;
+    const shGlow = ctx.createRadialGradient(0, 0, shR * 0.18, 0, 0, shR);
+    shGlow.addColorStop(0.0, `rgba(148, 197, 224, ${0.085 + avatar.anim.audioLevel * 0.06})`);
+    shGlow.addColorStop(0.55, `rgba(${stateRgb}, 0.035)`);
+    shGlow.addColorStop(1.0, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = shGlow;
+    ctx.beginPath();
+    ctx.arc(0, 0, shR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
 
     // 2. Render Expressive Portrait / Static Closed-Neutral 360° Turntable
     const pw = Math.ceil(finalW * 1.12);
@@ -1077,7 +1137,7 @@
     pCtx.fillRect(0, 0, pw, ph);
     pCtx.globalCompositeOperation = "source-over";
 
-    ctx.drawImage(portraitCanvas, cx - pw / 2, portraitTop - (ph - finalH) / 2, pw, ph);
+    ctx.drawImage(portraitCanvas, fgCx - pw / 2, fgTop - (ph - finalH) / 2, pw, ph);
 
     // 3. Clean Horizontal Voice Wave Bar Clearly Above State Chip
     const stageEl = document.querySelector(".voice-stage");
@@ -2199,12 +2259,49 @@
     });
   }
 
+  // Gentle 2.5D mouse/gaze parallax across the full viewport (recenters smoothly on leave)
+  window.addEventListener("pointermove", (e) => {
+    if (!vw || !vh) return;
+    avatar.parallax.targetX = Math.max(-1, Math.min(1, (e.clientX / vw) * 2 - 1));
+    avatar.parallax.targetY = Math.max(-1, Math.min(1, (e.clientY / vh) * 2 - 1));
+  }, { passive: true });
+  window.addEventListener("pointerleave", () => {
+    avatar.parallax.targetX = 0;
+    avatar.parallax.targetY = 0;
+  });
+
+  function applyLabBgState(enabled) {
+    avatar.labBgEnabled = !!enabled;
+    document.body.classList.toggle("lab-off", !avatar.labBgEnabled);
+    const btn = $("btnLabBgToggle");
+    if (btn) {
+      btn.classList.toggle("active", avatar.labBgEnabled);
+      btn.textContent = avatar.labBgEnabled ? "🏛 Lab" : "🌑 Studio";
+    }
+    try {
+      localStorage.setItem("jarvis_lab_bg", avatar.labBgEnabled ? "1" : "0");
+    } catch (_) { }
+  }
+  try {
+    const savedLab = localStorage.getItem("jarvis_lab_bg");
+    if (savedLab === "0") applyLabBgState(false);
+    else applyLabBgState(true);
+  } catch (_) { }
+
+  if ($("btnLabBgToggle")) {
+    $("btnLabBgToggle").addEventListener("click", (e) => {
+      e.stopPropagation();
+      applyLabBgState(!avatar.labBgEnabled);
+    });
+  }
+
   if ($("modeSwitcher")) {
     $("modeSwitcher").addEventListener("click", (e) => {
-      const btn = e.target.closest(".mode-pill");
+      const btn = e.target.closest(".mode-pill[data-mode]");
       if (!btn || !btn.dataset.mode) return;
       avatar.uiMode = btn.dataset.mode;
-      document.querySelectorAll(".mode-pill").forEach((p) => p.classList.toggle("active", p === btn));
+      document.body.dataset.uiMode = avatar.uiMode;
+      document.querySelectorAll(".mode-pill[data-mode]").forEach((p) => p.classList.toggle("active", p === btn));
       if ($("exprStrip")) $("exprStrip").classList.toggle("hidden", avatar.uiMode !== "face");
       if ($("btnResetAngle") && avatar.uiMode !== "face") $("btnResetAngle").classList.add("hidden");
     });

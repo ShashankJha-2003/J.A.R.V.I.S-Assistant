@@ -416,18 +416,14 @@ class IntentRouter:
         if m:
             return IntentMatch("manage_tasks", {"action": "delete", "task_id": int(m.group(1))})
 
-        # Weather (check Hinglish '<city> ka/mein weather/mausam' FIRST so optional-city English regex doesn't shadow it)
+        # Weather (English + Hindi/Hinglish, stripping trailing temporal words like "right now", "today")
         m = re.search(
-            r"^(?:(?:bhai|yaar|jarvis)[\s,]+)?([a-zA-Z\s,]+?)\s+(?:ka|ki|mein|me)\s+"
-            r"(?:weather|temperature|mausam)(?:\s+(?:batao|kaisa\s+hai|kya\s+hai|dikhao))?$",
+            r"\b(?:weather|temperature|forecast|mausam)(?:\s+(?:in|for|at)\s+([a-zA-Z\s,]+?))?"
+            r"(?:\s+(?:right\s+now|currently|today|now|outside|batao|kaisa\s+hai))?$",
             low,
         )
         if not m:
-            m = re.search(
-                r"\b(?:weather|temperature|forecast|mausam)(?:\s+(?:in|for|at)\s+([a-zA-Z\s,]+?))?"
-                r"(?:\s+(?:right\s+now|currently|today|now|outside|batao|kaisa\s+hai))?$",
-                low,
-            )
+            m = re.search(r"^([a-zA-Z\s,]+?)\s+(?:ka|ki|mein|me)\s+(?:weather|temperature|mausam)(?:\s+(?:batao|kaisa\s+hai|kya\s+hai))?$", low)
         if m:
             city = re.sub(
                 r"\s+(?:right\s+now|currently|today|now|outside|batao|kaisa\s+hai|kya\s+hai)$",

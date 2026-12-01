@@ -9,6 +9,17 @@
   --muted: rgba(176, 206, 228, 0.76);
   --font-sans: "Segoe UI", "Inter", system-ui, -apple-system, sans-serif;
   --font-mono: "Cascadia Code", "Consolas", monospace;
+
+  /* --- Dark Futuristic Command-Lab Backdrop Controls (easy to tweak) --- */
+  --lab-blur: 11px;           /* Shallow DOF optical blur (recommended: 10px - 16px) */
+  --lab-brightness: 0.76;     /* Room exposure (0.45 = ultra moody, 0.90 = brighter) */
+  --lab-saturate: 0.78;       /* Desaturated slate-charcoal look (0.50 - 1.00) */
+  --lab-contrast: 1.06;
+  --lab-scale: 1.10;          /* Overscan scale so blur & 2.5D parallax never reveal edges */
+  --lab-parallax-x: 0px;
+  --lab-parallax-y: 0px;
+  --lab-audio-boost: 0;       /* Live 0..1 audio-reactive ambient glow while speaking */
+  --lab-scrim-opacity: 0.94;  /* Bottom gradient scrim opacity behind subtitles & dock */
 }
 
 * {
@@ -22,10 +33,122 @@ body {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: radial-gradient(ellipse 68% 58% at 50% 38%, #222423 0%, #1b1d1c 36%, #141615 68%, #0d0f0e 100%);
+  background: radial-gradient(ellipse 68% 58% at 50% 38%, #1e2326 0%, #15191c 40%, #0e1215 72%, #080b0d 100%);
   color: var(--text);
   font-family: var(--font-sans);
   user-select: none;
+}
+
+/* =========================================================================
+ * Cinematic Out-of-Focus Dark Futuristic Command-Lab Backdrop (z-index: 0)
+ * ========================================================================= */
+.lab-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: #090c10;
+}
+
+.lab-photo {
+  position: absolute;
+  inset: -4%;
+  background-image: url("./bg/command_lab.jpg?v=36");
+  background-size: cover;
+  background-position: 50% 44%;
+  background-repeat: no-repeat;
+  filter: blur(var(--lab-blur)) brightness(var(--lab-brightness)) saturate(var(--lab-saturate)) contrast(var(--lab-contrast));
+  transform: translate3d(var(--lab-parallax-x), var(--lab-parallax-y), 0) scale(var(--lab-scale));
+  will-change: transform, filter, opacity;
+  opacity: 1;
+  transition: filter 0.65s ease, opacity 0.45s ease;
+}
+
+/* State-reactive ambient room lighting wash (Standby / Listening / Thinking / Talking) */
+.lab-state-wash {
+  position: absolute;
+  inset: 0;
+  opacity: 0.85;
+  mix-blend-mode: screen;
+  background:
+    radial-gradient(ellipse 56% 40% at 50% 10%, rgba(148, 197, 224, 0.13) 0%, rgba(34, 211, 238, 0.05) 45%, rgba(0, 0, 0, 0) 78%),
+    radial-gradient(ellipse 46% 42% at 50% 42%, rgba(34, 211, 238, 0.09) 0%, rgba(15, 23, 34, 0.03) 56%, rgba(0, 0, 0, 0) 100%);
+  transition: background 0.7s ease, opacity 0.45s ease;
+}
+
+body[data-jarvis-state="listening"] .lab-state-wash {
+  opacity: 0.96;
+  background:
+    radial-gradient(ellipse 62% 44% at 50% 8%, rgba(56, 189, 248, 0.22) 0%, rgba(34, 211, 238, 0.09) 46%, rgba(0, 0, 0, 0) 80%),
+    radial-gradient(ellipse 52% 46% at 50% 42%, rgba(34, 211, 238, 0.16) 0%, rgba(14, 165, 233, 0.05) 58%, rgba(0, 0, 0, 0) 100%);
+}
+
+body[data-jarvis-state="processing"] .lab-state-wash,
+body[data-jarvis-state="executing"] .lab-state-wash {
+  background:
+    radial-gradient(ellipse 58% 42% at 44% 12%, rgba(167, 139, 250, 0.20) 0%, rgba(139, 92, 246, 0.07) 48%, rgba(0, 0, 0, 0) 80%),
+    radial-gradient(ellipse 50% 40% at 58% 40%, rgba(251, 191, 36, 0.11) 0%, rgba(167, 139, 250, 0.06) 54%, rgba(0, 0, 0, 0) 100%);
+  animation: labThinkingPulse 2.8s ease-in-out infinite;
+}
+
+body[data-jarvis-state="speaking"] .lab-state-wash {
+  opacity: calc(0.68 + var(--lab-audio-boost) * 0.32);
+  background:
+    radial-gradient(ellipse 60% 44% at 50% 10%, rgba(52, 211, 153, 0.16) 0%, rgba(34, 211, 238, 0.09) 48%, rgba(0, 0, 0, 0) 80%),
+    radial-gradient(ellipse 54% 48% at 50% 42%, rgba(34, 211, 238, 0.18) 0%, rgba(52, 211, 153, 0.07) 58%, rgba(0, 0, 0, 0) 100%);
+}
+
+@keyframes labThinkingPulse {
+  0%, 100% { opacity: 0.62; }
+  50% { opacity: 1; }
+}
+
+/* Soft radial edge vignette + subtle center dark cushion so the portrait remains sharpest focal point */
+.lab-vignette {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 46% 52% at 50% 40%, rgba(16, 20, 22, 0.22) 0%, rgba(12, 16, 20, 0.06) 55%, rgba(6, 9, 13, 0.72) 100%),
+    linear-gradient(to bottom, rgba(6, 9, 13, 0.44) 0%, rgba(6, 9, 13, 0) 18%);
+}
+
+/* Smooth bottom readability gradient scrim behind status chip, subtitles, control dock & expression pills */
+.lab-bottom-scrim {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 46vh;
+  opacity: var(--lab-scrim-opacity);
+  background: linear-gradient(
+    to top,
+    rgba(6, 9, 13, 0.96) 0%,
+    rgba(7, 10, 14, 0.86) 28%,
+    rgba(9, 13, 18, 0.50) 56%,
+    rgba(10, 14, 20, 0.14) 80%,
+    rgba(10, 14, 20, 0) 100%
+  );
+}
+
+/* Mode-aware backdrop adaptation across Face 360° | Liquid Orb | Spatial Halo | Floating Pill */
+body[data-ui-mode="orb"] {
+  --lab-blur: 15px;
+  --lab-brightness: 0.56;
+}
+body[data-ui-mode="halo"] {
+  --lab-blur: 16px;
+  --lab-brightness: 0.48;
+}
+body[data-ui-mode="pill"] {
+  --lab-blur: 15px;
+  --lab-brightness: 0.50;
+}
+
+/* Clean user toggle: falls back to pure dark studio backdrop */
+body.lab-off .lab-photo,
+body.lab-off .lab-state-wash {
+  opacity: 0 !important;
 }
 
 /* Full-viewport mathematically centered avatar canvas */
@@ -324,6 +447,20 @@ body {
   background: rgba(34, 211, 238, 0.2);
   border-color: rgba(34, 211, 238, 0.55);
   color: #ffffff;
+}
+.mode-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 2px;
+  background: rgba(255, 255, 255, 0.16);
+}
+.mode-pill.lab-toggle {
+  color: rgba(186, 230, 253, 0.78);
+}
+.mode-pill.lab-toggle.active {
+  background: rgba(148, 197, 224, 0.18);
+  border-color: rgba(148, 197, 224, 0.48);
+  color: #e0f2fe;
 }
 
 /* Transient Liquid-Glass Bento Action Confirmation Card */
