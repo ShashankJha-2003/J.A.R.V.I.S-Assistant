@@ -233,13 +233,23 @@ def test_advanced_api_endpoints_mcp_turn_and_status(tmp_path: Path) -> None:
         mcp_st = client.get("/api/mcp/servers").json()
         assert mcp_st["protocol"] == "MCP JSON-RPC 2.0"
 
-        # All Voices Studio API (catalog + multi-engine Indian voices + select persistence)
+        # All Voices Studio API (catalog + multi-engine Indian voices incl. Prabhat, Kokoro 82M, Piper, Google India)
         v_list = client.get("/api/voices").json()
-        assert v_list["total"] >= 35
+        assert v_list["total"] >= 45
         indian_voices = [v for v in v_list["voices"] if v.get("accent") == "Indian"]
-        assert len(indian_voices) >= 25
+        assert len(indian_voices) >= 45
         ids = {v["id"] for v in indian_voices}
-        assert {"en-IN-PrabhatNeural", "hi-IN-MadhurNeural", "ur-IN-SalmanNeural", "gtts:en-IN", "gtts:pa"} <= ids
+        assert {
+            "en-IN-PrabhatNeural",
+            "hi-IN-MadhurNeural",
+            "piper:hi_IN-pratham-medium",
+            "piper:hi_IN-rohan-medium",
+            "kokoro:hm_omega",
+            "kokoro:in_arjun",
+            "ur-IN-SalmanNeural",
+            "gtts:en-IN",
+            "gtts:pa",
+        } <= ids
         v_sel = client.post(
             "/api/voices/select",
             json={"voice": "hi-IN-MadhurNeural", "rate": "+5%", "pitch": "-1Hz", "speak_confirmation": False},

@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import numpy as np
 
 from jarvis.ai.supervisor import detect_language_style
 from jarvis.config import JarvisConfig
@@ -46,22 +47,44 @@ except ImportError:
     piper_download_voice = None
 
 try:
+    from kokoro_onnx import Kokoro  # type: ignore
+except ImportError:
+    Kokoro = None
+
+try:
     import pyttsx3  # type: ignore
 except ImportError:
     pyttsx3 = None
 
 
+# Kokoro-82M Indian-English neural speaker-vector blends: key -> (voice_a, weight_a, voice_b, default_lang)
+_KOKORO_BLENDS: dict[str, tuple[str, float, str, str]] = {
+    "in_arjun": ("hm_omega", 0.55, "bm_george", "en-gb"),
+    "in_kabir": ("hm_psi", 0.55, "am_michael", "en-us"),
+    "in_dev": ("hm_omega", 0.50, "bm_daniel", "en-gb"),
+    "in_meera": ("hf_alpha", 0.55, "bf_emma", "en-gb"),
+}
+
+
 FEATURED_NEURAL_VOICES: list[dict[str, Any]] = [
-    # --- Top Indian Male & Female Voices (Edge Neural + Piper ONNX + Google India + Windows Offline) ---
-    {"id": "en-IN-PrabhatNeural", "name": "Prabhat", "gender": "Male", "locale": "en-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Edge Neural", "style": "Warm, clear Indian English studio male", "sample": "Hey there! I'm J.A.R.V.I.S. — how does this Indian male voice sound to you?"},
+    # --- Top Indian Male & Female Voices (Edge Neural + Kokoro 82M + Piper ONNX + Google India + Windows Offline) ---
+    {"id": "en-IN-PrabhatNeural", "name": "Prabhat", "gender": "Male", "locale": "en-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Edge Neural", "style": "Flagship warm, clear Indian English studio male", "sample": "Hey there! I'm Prabhat — your Indian male voice for J.A.R.V.I.S. How does this sound?"},
     {"id": "hi-IN-MadhurNeural", "name": "Madhur", "gender": "Male", "locale": "hi-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Edge Neural", "style": "Natural conversational Hindi & Hinglish male", "sample": "नमस्ते भाई! सब बढ़िया चल रहा है — ये आवाज़ कैसी लग रही है?"},
-    {"id": "piper:hi_IN-rohan-medium", "name": "Rohan (Piper)", "gender": "Male", "locale": "hi-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Piper Local", "style": "Crisp local ONNX neural Hindi & Hinglish male (100% offline)", "sample": "नमस्ते दोस्त! मैं रोहन हूँ — यह लोकल न्यूरल आवाज़ कैसी लग रही है?"},
     {"id": "piper:hi_IN-pratham-medium", "name": "Pratham (Piper)", "gender": "Male", "locale": "hi-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Piper Local", "style": "Warm local ONNX neural Hindi & Hinglish male (100% offline)", "sample": "नमस्ते भाई! मैं प्रथम हूँ — बताइए आज क्या काम करना है?"},
+    {"id": "piper:hi_IN-rohan-medium", "name": "Rohan (Piper)", "gender": "Male", "locale": "hi-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Piper Local", "style": "Crisp local ONNX neural Hindi & Hinglish male (100% offline)", "sample": "नमस्ते दोस्त! मैं रोहन हूँ — यह लोकल न्यूरल आवाज़ कैसी लग रही है?"},
+    {"id": "kokoro:hm_omega", "name": "Omega (Kokoro Hindi)", "gender": "Male", "locale": "hi-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Kokoro 82M", "style": "Rich local 82M neural Hindi male (24kHz offline CPU)", "sample": "नमस्ते भाई! मैं कोकोरो ओमेगा हूँ — यह हिंदी न्यूरल आवाज़ कैसी लग रही है?"},
+    {"id": "kokoro:hm_psi", "name": "Psi (Kokoro Hindi)", "gender": "Male", "locale": "hi-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Kokoro 82M", "style": "Smooth local 82M neural Hindi male (24kHz offline CPU)", "sample": "नमस्ते दोस्त! मैं साई हूँ — आज मैं आपकी क्या मदद कर सकता हूँ?"},
+    {"id": "kokoro:in_arjun", "name": "Arjun Blend (Kokoro)", "gender": "Male", "locale": "en-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Kokoro 82M", "style": "Warm studio Indian-English blended neural male (Kokoro 82M offline)", "sample": "Hey there! I'm Arjun — testing this blended Indian English Kokoro voice."},
+    {"id": "kokoro:in_kabir", "name": "Kabir Blend (Kokoro)", "gender": "Male", "locale": "en-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Kokoro 82M", "style": "Deep modern Indian-English blended neural male (Kokoro 82M offline)", "sample": "Hey! I'm Kabir — all systems are online and ready whenever you are."},
+    {"id": "kokoro:in_dev", "name": "Dev Blend (Kokoro)", "gender": "Male", "locale": "en-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Kokoro 82M", "style": "Calm poised Indian-English blended neural male (Kokoro 82M offline)", "sample": "Good evening! Everything is running smoothly on my side today."},
     {"id": "ur-IN-SalmanNeural", "name": "Salman", "gender": "Male", "locale": "ur-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Edge Neural", "style": "Deep, smooth North Indian Hindustani male (speaks English & Urdu/Hindi)", "sample": "Hey brother! All systems are ready — how does this North Indian male voice sound?"},
     {"id": "win:Ravi", "name": "Microsoft Ravi", "gender": "Male", "locale": "en-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Windows Offline", "style": "Built-in Windows 11 Indian English male (100% offline, instant)", "sample": "Hey there! I'm Ravi — testing this offline Indian English male voice for J.A.R.V.I.S."},
     {"id": "gtts:en-IN", "name": "Google Indian English", "gender": "Female", "locale": "en-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Google India", "style": "Iconic Google Assistant Indian English voice", "sample": "Hey there! Everything is ready — how does this Google Indian English voice sound?"},
     {"id": "hi-IN-SwaraNeural", "name": "Swara", "gender": "Female", "locale": "hi-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Edge Neural", "style": "Expressive Hindi & Hinglish female", "sample": "नमस्ते! मैं जार्विस हूँ — बताइए, आज मैं आपकी क्या मदद कर सकती हूँ?"},
     {"id": "en-IN-NeerjaExpressiveNeural", "name": "Neerja Expressive", "gender": "Female", "locale": "en-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Edge Neural", "style": "Expressive, warm Indian English female", "sample": "Hey there! Everything is ready — how does this voice feel?"},
+    {"id": "kokoro:hf_alpha", "name": "Alpha (Kokoro Hindi)", "gender": "Female", "locale": "hi-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Kokoro 82M", "style": "Natural local 82M neural Hindi female (24kHz offline CPU)", "sample": "नमस्ते! मैं अल्फा हूँ — यह हिंदी न्यूरल आवाज़ आपको कैसी लगी?"},
+    {"id": "kokoro:hf_beta", "name": "Beta (Kokoro Hindi)", "gender": "Female", "locale": "hi-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Kokoro 82M", "style": "Clear local 82M neural Hindi female (24kHz offline CPU)", "sample": "नमस्ते! सब तैयार है — बताइए आज क्या करना है?"},
+    {"id": "kokoro:in_meera", "name": "Meera Blend (Kokoro)", "gender": "Female", "locale": "en-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Kokoro 82M", "style": "Warm Indian-English blended neural female (Kokoro 82M offline)", "sample": "Hey there! I'm Meera — testing this warm Kokoro Indian English voice."},
     {"id": "piper:hi_IN-priyamvada-medium", "name": "Priyamvada (Piper)", "gender": "Female", "locale": "hi-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Piper Local", "style": "Natural local ONNX neural Hindi female (100% offline)", "sample": "नमस्ते! मैं प्रियम्वदा हूँ — आज मैं आपकी क्या मदद कर सकती हूँ?"},
     {"id": "win:Heera", "name": "Microsoft Heera", "gender": "Female", "locale": "en-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Windows Offline", "style": "Built-in Windows 11 Indian English female (100% offline, instant)", "sample": "Hey there! I'm Heera — testing this offline Indian English voice for J.A.R.V.I.S."},
     {"id": "mr-IN-ManoharNeural", "name": "Manohar", "gender": "Male", "locale": "mr-IN", "accent": "Indian", "flag": "🇮🇳", "featured": True, "engine": "Edge Neural", "style": "Warm Maharashtrian male (speaks Indian English & Marathi)", "sample": "Hey there! I'm Manohar — testing this warm Maharashtrian Indian voice."},
@@ -98,12 +121,18 @@ EXTRA_INDIAN_VOICES: list[dict[str, Any]] = [
     {"id": "kn-IN-SapnaNeural", "name": "Sapna", "gender": "Female", "locale": "kn-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Edge Neural", "style": "Friendly South Indian Kannada female (English & Kannada)", "sample": "Hey there! I'm Sapna — how does this Indian voice sound to you?"},
     {"id": "ml-IN-MidhunNeural", "name": "Midhun", "gender": "Male", "locale": "ml-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Edge Neural", "style": "Smooth South Indian Malayalam male (English & Malayalam)", "sample": "Hey there! I'm Midhun — testing this smooth South Indian male voice."},
     {"id": "ml-IN-SobhanaNeural", "name": "Sobhana", "gender": "Female", "locale": "ml-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Edge Neural", "style": "Expressive South Indian Malayalam female (English & Malayalam)", "sample": "Hey there! I'm Sobhana — how does this Indian voice sound?"},
-    # --- Piper Local Offline ONNX Neural Regional Indian Voices (5 more -> 8 total Piper India) ---
+    # --- Piper Local Offline ONNX Neural Regional Indian Voices (11 more -> 14 total Piper India) ---
     {"id": "piper:ml_IN-arjun-medium", "name": "Arjun (Piper)", "gender": "Male", "locale": "ml-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Piper Local", "style": "Local ONNX neural South Indian male (Malayalam / Indian accent)", "sample": "നമസ്കാരം! ഞാൻ അർജുൻ ആണ് — ഈ ശബ്ദം എങ്ങനെയുണ്ട്?"},
     {"id": "piper:ml_IN-meera-medium", "name": "Meera (Piper)", "gender": "Female", "locale": "ml-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Piper Local", "style": "Local ONNX neural South Indian female (Malayalam)", "sample": "നമസ്കാരം! ഞാൻ മീര ആണ് — ഇന്ന് എന്ത് സഹായം വേണം?"},
     {"id": "piper:te_IN-venkatesh-medium", "name": "Venkatesh (Piper)", "gender": "Male", "locale": "te-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Piper Local", "style": "Local ONNX neural South Indian male (Telugu)", "sample": "నమస్కారం! నేను వెంకటేష్ — ఈ వాయిస్ ఎలా ఉంది?"},
     {"id": "piper:te_IN-maya-medium", "name": "Maya (Piper)", "gender": "Female", "locale": "te-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Piper Local", "style": "Local ONNX neural South Indian female (Telugu)", "sample": "నమస్కారం! నేను మాయ — మీకు ఏ విధంగా సహాయం చేయగలను?"},
     {"id": "piper:te_IN-padmavathi-medium", "name": "Padmavathi (Piper)", "gender": "Female", "locale": "te-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Piper Local", "style": "Local ONNX neural South Indian female (Telugu)", "sample": "నమస్కారం! నేను పద్మావతి — ఈ వాయిస్ ఎలా అనిపిస్తుంది?"},
+    {"id": "piper:mr_IN-google-medium", "name": "Marathi (Piper)", "gender": "Female", "locale": "mr-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Piper Local", "style": "Local ONNX neural Marathi Indian voice (100% offline)", "sample": "नमस्कार! कसं चाललंय? हा मराठी न्यूरल आवाज कसा वाटतोय?"},
+    {"id": "piper:gu_IN-google-medium", "name": "Gujarati (Piper)", "gender": "Female", "locale": "gu-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Piper Local", "style": "Local ONNX neural Gujarati Indian voice (100% offline)", "sample": "નમસ્તે! કેમ છો? આ ગુજરાતી ન્યूरલ અવાજ કેવો લાગે છે?"},
+    {"id": "piper:kn_IN-google-medium", "name": "Kannada (Piper)", "gender": "Female", "locale": "kn-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Piper Local", "style": "Local ONNX neural Kannada Indian voice (100% offline)", "sample": "ನಮಸ್ಕಾರ! ಹೇಗಿದ್ದೀರಾ? ಈ ಕನ್ನಡ ಧ್ವನಿ ಹೇಗೆ ಅನಿಸುತ್ತಿದೆ?"},
+    {"id": "piper:ta_IN-google-medium", "name": "Tamil (Piper)", "gender": "Female", "locale": "ta-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Piper Local", "style": "Local ONNX neural Tamil Indian voice (100% offline)", "sample": "வணக்கம்! எப்படி இருக்கீங்க? இந்த தமிழ் குரல் எப்படி இருக்கு?"},
+    {"id": "piper:bn_BD-google-medium", "name": "Bengali (Piper)", "gender": "Female", "locale": "bn-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Piper Local", "style": "Local ONNX neural Bengali voice (100% offline)", "sample": "নমস্কার! কেমন আছেন? এই বাংলা কণ্ঠস্বর কেমন লাগছে?"},
+    {"id": "piper:ne_NP-chitwan-medium", "name": "Chitwan (Piper)", "gender": "Male", "locale": "ne-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Piper Local", "style": "Local ONNX neural Devanagari male voice (Nepali / Himalayan India)", "sample": "नमस्ते! सब ठीक छ? यो आवाज कस्तो लाग्यो?"},
     # --- Google India TTS Voices (9 more -> 10 total Google India, incl. Punjabi!) ---
     {"id": "gtts:hi", "name": "Google Hindi", "gender": "Female", "locale": "hi-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Google India", "style": "Classic Google Hindi & Hinglish voice", "sample": "नमस्ते भाई! यह गूगल की हिंदी आवाज़ कैसी लग रही है?"},
     {"id": "gtts:pa", "name": "Google Punjabi", "gender": "Female", "locale": "pa-IN", "accent": "Indian", "flag": "🇮🇳", "featured": False, "engine": "Google India", "style": "Authentic Google Punjabi voice (India)", "sample": "ਸਤ ਸ੍ਰੀ ਅਕਾਲ! ਕੀ ਹਾਲ ਚਾਲ ਨੇ? ਇਹ ਪੰਜਾਬੀ ਆਵਾਜ਼ ਕਿਵੇਂ ਲੱਗ ਰਹੀ ਹੈ?"},
@@ -292,6 +321,8 @@ class TTSEngine:
         self._all_voices_cache: list[dict[str, Any]] | None = None
         self._piper_cache: dict[str, Any] = {}
         self._piper_locks: dict[str, threading.Lock] = {}
+        self._kokoro_engine: Any = None
+        self._kokoro_lock = threading.Lock()
         self._win_onecore_cache: set[str] | None = None
         self.cloner = NeuralVoiceCloner(
             reference_audio_path=config.cloned_voice_path,
@@ -416,6 +447,8 @@ class TTSEngine:
             vid = str(item.get("id") or "")
             if vid.startswith("piper:"):
                 return PiperVoice is not None
+            if vid.startswith("kokoro:"):
+                return Kokoro is not None
             if vid.startswith("win:"):
                 needle = vid.split(":", 1)[1].lower()
                 return any(needle in name.lower() for name in win_names)
@@ -612,6 +645,17 @@ class TTSEngine:
                 rate_override=rate_override,
             )
 
+        # Route Kokoro-82M Local ONNX Neural Indian voices (`kokoro:hm_omega`, `kokoro:in_arjun`, etc.)
+        if effective_voice.startswith("kokoro:"):
+            voice_key = effective_voice.split(":", 1)[1].strip()
+            return await asyncio.to_thread(
+                self._synth_kokoro_voice,
+                voice_key,
+                spoken,
+                expression=expression,
+                rate_override=rate_override,
+            )
+
         # Route Google India TTS voices (`gtts:en-IN`, `gtts:hi`, `gtts:pa`, etc.)
         if effective_voice.startswith("gtts:"):
             lang_code = effective_voice.split(":", 1)[1].strip() or "en-IN"
@@ -634,7 +678,7 @@ class TTSEngine:
         lang_style = detect_language_style(spoken)
         is_hi = lang_style in ("hindi", "hinglish")
         hi_voice = self.config.hindi_tts_voice or "hi-IN-MadhurNeural"
-        if not hi_voice or hi_voice.startswith(("piper:", "gtts:", "win:")):
+        if not hi_voice or hi_voice.startswith(("piper:", "kokoro:", "gtts:", "win:")):
             hi_voice = "hi-IN-MadhurNeural"
 
         if voice_override and voice_override != "cloned":
@@ -745,6 +789,90 @@ class TTSEngine:
             }
         except Exception as exc:
             logger.warning("Piper neural voice '%s' failed: %s", model_name, exc)
+            return {"audio_base64": None, "visemes": [], "mime": "audio/wav"}
+
+    def _ensure_kokoro(self) -> Any:
+        """Load (and auto-download once if absent) the local Kokoro-82M INT8 ONNX engine."""
+        if Kokoro is None:
+            return None
+        with self._kokoro_lock:
+            if self._kokoro_engine is not None:
+                return self._kokoro_engine
+            k_dir = self.config.data_dir / "models" / "kokoro"
+            k_dir.mkdir(parents=True, exist_ok=True)
+            model_p = k_dir / "kokoro-v1.0.int8.onnx"
+            voices_p = k_dir / "voices-v1.0.bin"
+            for fname, target in (("kokoro-v1.0.int8.onnx", model_p), ("voices-v1.0.bin", voices_p)):
+                if target.exists() and target.stat().st_size > 1_000_000:
+                    continue
+                for tag in ("model-files-v1.0", "model-files-v1.1"):
+                    url = f"https://github.com/thewh1teagle/kokoro-onnx/releases/download/{tag}/{fname}"
+                    try:
+                        with httpx.stream("GET", url, follow_redirects=True, timeout=120.0) as r:
+                            if r.status_code == 200:
+                                tmp = target.with_suffix(".tmp")
+                                with open(tmp, "wb") as fh:
+                                    for ch in r.iter_bytes(65536):
+                                        fh.write(ch)
+                                tmp.replace(target)
+                                break
+                    except Exception:
+                        continue
+            if not (model_p.exists() and voices_p.exists()):
+                return None
+            self._kokoro_engine = Kokoro(str(model_p), str(voices_p))
+            return self._kokoro_engine
+
+    def _synth_kokoro_voice(
+        self,
+        voice_key: str,
+        spoken: str,
+        *,
+        expression: str = "neutral",
+        rate_override: str | None = None,
+    ) -> dict[str, object]:
+        """Synthesize 24kHz local neural speech via Kokoro-82M (native Hindi + Indian-English blends)."""
+        try:
+            kokoro = self._ensure_kokoro()
+            if kokoro is None:
+                return {"audio_base64": None, "visemes": [], "mime": "audio/wav"}
+
+            prof = get_emotion_voice_profile(expression)
+            base_rate = _normalize_rate(rate_override if rate_override is not None else self.config.edge_tts_rate)
+            eff_rate = _combine_delta(base_rate, prof.rate, "%", -35, 45)
+            pct = int(eff_rate.replace("%", "").replace("+", "") or "0")
+            speed = round(max(0.7, min(1.45, 1.0 + pct / 100.0)), 3)
+
+            has_devanagari = bool(re.search(r"[\u0900-\u097F]", spoken))
+            if voice_key in _KOKORO_BLENDS:
+                va, wa, vb, def_lang = _KOKORO_BLENDS[voice_key]
+                voice_arg: Any = wa * kokoro.get_voice_style(va) + (1.0 - wa) * kokoro.get_voice_style(vb)
+                lang = "hi" if has_devanagari else def_lang
+            else:
+                voice_arg = voice_key
+                lang = "hi" if (has_devanagari or voice_key.startswith(("hm_", "hf_"))) else "en-gb"
+
+            samples, sr = kokoro.create(spoken, voice=voice_arg, speed=speed, lang=lang)
+            pcm16 = (np.clip(samples, -1.0, 1.0) * 32767.0).astype("<i2")
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(int(sr))
+                wf.writeframes(pcm16.tobytes())
+            wav_bytes = buf.getvalue()
+            if not wav_bytes:
+                return {"audio_base64": None, "visemes": [], "mime": "audio/wav"}
+            return {
+                "audio_base64": base64.b64encode(wav_bytes).decode("ascii"),
+                "visemes": _estimate_visemes(spoken),
+                "mime": "audio/wav",
+                "voice": f"kokoro:{voice_key}",
+                "language": detect_language_style(spoken),
+                "expression": expression,
+            }
+        except Exception as exc:
+            logger.warning("Kokoro-82M voice '%s' failed: %s", voice_key, exc)
             return {"audio_base64": None, "visemes": [], "mime": "audio/wav"}
 
     async def _synth_google_tts(
@@ -991,7 +1119,7 @@ class TTSEngine:
             self._speaking = True
             try:
                 active_vid = "cloned" if (engine == "cloned") else (self.config.edge_tts_voice or "")
-                if active_vid.startswith(("piper:", "gtts:", "win:")):
+                if active_vid.startswith(("piper:", "kokoro:", "gtts:", "win:")):
                     res = await self.synthesize_speech_with_visemes(spoken, expression=expression)
                     b64 = str(res.get("audio_base64") or "")
                     if b64 and os.name == "nt" and not self._stop_flag.is_set():
@@ -1021,7 +1149,7 @@ class TTSEngine:
             lang_style = detect_language_style(text)
             is_hi = lang_style in ("hindi", "hinglish")
             hi_voice = self.config.hindi_tts_voice or "hi-IN-MadhurNeural"
-            if hi_voice.startswith(("piper:", "gtts:", "win:")):
+            if hi_voice.startswith(("piper:", "kokoro:", "gtts:", "win:")):
                 hi_voice = "hi-IN-MadhurNeural"
             sel_voice = self.config.edge_tts_voice or "en-IN-PrabhatNeural"
             if clone:

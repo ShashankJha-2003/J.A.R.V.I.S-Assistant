@@ -438,8 +438,8 @@ def create_app(engine: JarvisEngine | None = None, start_background_tasks: bool 
         else:
             updates["cloned_voice_enabled"] = False
             updates["edge_tts_voice"] = vid
-            # If user explicitly chooses a Hindi voice (Edge, Piper, or Google India), sync hindi_tts_voice too
-            if vid.lower().startswith(("hi-", "piper:hi_", "gtts:hi")):
+            # If user explicitly chooses a Hindi voice (Edge, Piper, Kokoro, or Google India), sync hindi_tts_voice too
+            if vid.lower().startswith(("hi-", "piper:hi_", "kokoro:hm_", "kokoro:hf_", "gtts:hi")):
                 updates["hindi_tts_voice"] = vid
         if req.rate is not None:
             updates["edge_tts_rate"] = req.rate.strip()
@@ -454,7 +454,7 @@ def create_app(engine: JarvisEngine | None = None, start_background_tasks: bool 
         voices = await jarvis_engine.tts.list_all_voices()
         meta = next((v for v in voices if v["id"] == vid), None)
         label = str(meta["name"]) if meta else vid
-        is_hi_voice = vid.lower().startswith(("hi-", "piper:hi_", "gtts:hi"))
+        is_hi_voice = vid.lower().startswith(("hi-", "piper:hi_", "kokoro:hm_", "kokoro:hf_", "gtts:hi"))
         confirm_text = (
             f"बहुत बढ़िया! अब मैं {label} की आवाज़ में बात करूँगा।"
             if is_hi_voice
@@ -494,7 +494,7 @@ def create_app(engine: JarvisEngine | None = None, start_background_tasks: bool 
     async def websocket_hud(ws: WebSocket) -> None:
         await ws_manager.connect(ws)
         try:
-            hello_payload = {**jarvis_engine.get_status(), "ui_version": 33}
+            hello_payload = {**jarvis_engine.get_status(), "ui_version": 34}
             await ws.send_text(json.dumps({"type": "hello", "payload": hello_payload}, ensure_ascii=False, default=str))
             while True:
                 msg = await ws.receive_json()

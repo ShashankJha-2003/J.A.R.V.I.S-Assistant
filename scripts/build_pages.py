@@ -18,7 +18,7 @@ def build_pages() -> None:
     # Copy core assets (CSS, JS, 10 expressions + blinking, 72 turntable frames, 35 real-video mouth frames)
     for item in ("styles.css", "app.js"):
         shutil.copy2(SRC / item, DOCS / item)
-    for folder in ("avatar", "turntable", "mouth_seq"):
+    for folder in ("avatar", "turntable", "mouth_seq", "voice_samples"):
         src_dir = SRC / folder
         if src_dir.exists():
             shutil.copytree(src_dir, DOCS / folder)
