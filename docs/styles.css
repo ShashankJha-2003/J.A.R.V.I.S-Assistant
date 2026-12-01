@@ -11,15 +11,15 @@
   --font-mono: "Cascadia Code", "Consolas", monospace;
 
   /* --- Dark Futuristic Command-Lab Backdrop Controls (easy to tweak) --- */
-  --lab-blur: 11px;           /* Shallow DOF optical blur (recommended: 10px - 16px) */
-  --lab-brightness: 0.76;     /* Room exposure (0.45 = ultra moody, 0.90 = brighter) */
-  --lab-saturate: 0.78;       /* Desaturated slate-charcoal look (0.50 - 1.00) */
-  --lab-contrast: 1.06;
-  --lab-scale: 1.10;          /* Overscan scale so blur & 2.5D parallax never reveal edges */
+  --lab-blur: 3px;            /* Subtle cinematic DOF blur (2px = crisp, 8px+ = dreamy bokeh) */
+  --lab-brightness: 0.92;     /* Room exposure (0.55 = ultra moody, 1.00 = full lab lighting) */
+  --lab-saturate: 0.96;       /* Cool slate-cyan architectural tone (0.60 - 1.15) */
+  --lab-contrast: 1.08;
+  --lab-scale: 1.015;         /* Wide-angle framing (minimal overscan so full desks & walls show) */
   --lab-parallax-x: 0px;
   --lab-parallax-y: 0px;
   --lab-audio-boost: 0;       /* Live 0..1 audio-reactive ambient glow while speaking */
-  --lab-scrim-opacity: 0.94;  /* Bottom gradient scrim opacity behind subtitles & dock */
+  --lab-scrim-opacity: 0.90;  /* Bottom gradient scrim opacity behind subtitles & dock */
 }
 
 * {
@@ -40,7 +40,7 @@ body {
 }
 
 /* =========================================================================
- * Cinematic Out-of-Focus Dark Futuristic Command-Lab Backdrop (z-index: 0)
+ * Cinematic Wide Dark Futuristic Command-Lab Backdrop (z-index: 0)
  * ========================================================================= */
 .lab-backdrop {
   position: fixed;
@@ -53,10 +53,10 @@ body {
 
 .lab-photo {
   position: absolute;
-  inset: -4%;
-  background-image: url("./bg/command_lab.jpg?v=36");
+  inset: -0.5%;
+  background-image: url("./bg/command_lab.jpg?v=38");
   background-size: cover;
-  background-position: 50% 44%;
+  background-position: 50% 48%;
   background-repeat: no-repeat;
   filter: blur(var(--lab-blur)) brightness(var(--lab-brightness)) saturate(var(--lab-saturate)) contrast(var(--lab-contrast));
   transform: translate3d(var(--lab-parallax-x), var(--lab-parallax-y), 0) scale(var(--lab-scale));
@@ -104,13 +104,13 @@ body[data-jarvis-state="speaking"] .lab-state-wash {
   50% { opacity: 1; }
 }
 
-/* Soft radial edge vignette + subtle center dark cushion so the portrait remains sharpest focal point */
+/* Subtle edge vignette keeping side glass walls & console desks clearly recognizable */
 .lab-vignette {
   position: absolute;
   inset: 0;
   background:
-    radial-gradient(ellipse 46% 52% at 50% 40%, rgba(16, 20, 22, 0.22) 0%, rgba(12, 16, 20, 0.06) 55%, rgba(6, 9, 13, 0.72) 100%),
-    linear-gradient(to bottom, rgba(6, 9, 13, 0.44) 0%, rgba(6, 9, 13, 0) 18%);
+    radial-gradient(ellipse 64% 62% at 50% 44%, rgba(16, 20, 22, 0.08) 0%, rgba(10, 14, 18, 0.04) 64%, rgba(6, 9, 13, 0.42) 100%),
+    linear-gradient(to bottom, rgba(6, 9, 13, 0.30) 0%, rgba(6, 9, 13, 0) 14%);
 }
 
 /* Smooth bottom readability gradient scrim behind status chip, subtitles, control dock & expression pills */
@@ -119,30 +119,30 @@ body[data-jarvis-state="speaking"] .lab-state-wash {
   left: 0;
   right: 0;
   bottom: 0;
-  height: 46vh;
+  height: 38vh;
   opacity: var(--lab-scrim-opacity);
   background: linear-gradient(
     to top,
-    rgba(6, 9, 13, 0.96) 0%,
-    rgba(7, 10, 14, 0.86) 28%,
-    rgba(9, 13, 18, 0.50) 56%,
-    rgba(10, 14, 20, 0.14) 80%,
+    rgba(6, 9, 13, 0.95) 0%,
+    rgba(7, 10, 14, 0.80) 30%,
+    rgba(9, 13, 18, 0.40) 60%,
+    rgba(10, 14, 20, 0.08) 84%,
     rgba(10, 14, 20, 0) 100%
   );
 }
 
 /* Mode-aware backdrop adaptation across Face 360° | Liquid Orb | Spatial Halo | Floating Pill */
 body[data-ui-mode="orb"] {
-  --lab-blur: 15px;
-  --lab-brightness: 0.56;
+  --lab-blur: 6px;
+  --lab-brightness: 0.72;
 }
 body[data-ui-mode="halo"] {
-  --lab-blur: 16px;
-  --lab-brightness: 0.48;
+  --lab-blur: 7px;
+  --lab-brightness: 0.64;
 }
 body[data-ui-mode="pill"] {
-  --lab-blur: 15px;
-  --lab-brightness: 0.50;
+  --lab-blur: 6px;
+  --lab-brightness: 0.66;
 }
 
 /* Clean user toggle: falls back to pure dark studio backdrop */
