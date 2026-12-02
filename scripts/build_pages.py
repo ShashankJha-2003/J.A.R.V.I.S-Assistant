@@ -15,9 +15,11 @@ def build_pages() -> None:
         shutil.rmtree(DOCS)
     DOCS.mkdir(parents=True, exist_ok=True)
 
-    # Copy core assets (CSS, JS, 10 expressions + blinking, 72 turntable frames, 35 real-video mouth frames)
-    for item in ("styles.css", "app.js"):
-        shutil.copy2(SRC / item, DOCS / item)
+    # Copy core assets (CSS, JS, in-browser Piper WASM engine, 10 expressions + blinking, 72 turntable frames, 35 real-video mouth frames)
+    for item in ("styles.css", "piper_browser.js", "app.js"):
+        src_item = SRC / item
+        if src_item.exists():
+            shutil.copy2(src_item, DOCS / item)
     for folder in ("avatar", "turntable", "mouth_seq", "voice_samples", "bg"):
         src_dir = SRC / folder
         if src_dir.exists():
@@ -26,6 +28,7 @@ def build_pages() -> None:
     # Rewrite index.html to use relative paths and activate standalone GitHub Pages mode
     html = (SRC / "index.html").read_text(encoding="utf-8")
     html = html.replace('href="/static/styles.css', 'href="./styles.css')
+    html = html.replace('src="/static/piper_browser.js', 'src="./piper_browser.js')
     html = html.replace('src="/static/app.js', 'src="./app.js')
     html = html.replace(
         "<script src=\"./app.js",
