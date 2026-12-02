@@ -507,7 +507,13 @@ class IntentRouter:
             low,
         ):
             return IntentMatch("analyze_screen", {"question": raw})
-        if re.search(r"\b(?:look\s+through\s+(?:my\s+)?(?:camera|webcam)|what\s+do\s+you\s+see\s+on\s+(?:my\s+)?(?:camera|webcam)|analyze\s+(?:my\s+)?(?:camera|webcam)|check\s+(?:my\s+)?webcam)\b", low):
+        if re.search(
+            r"\b(?:look\s+through\s+(?:my\s+)?(?:camera|webcam)|what\s+do\s+you\s+see(?:\s+on\s+(?:my\s+)?(?:camera|webcam)|\s+right\s+now)?|"
+            r"can\s+you\s+see\s+me|look\s+at\s+me|what\s+am\s+i\s+holding|how\s+do\s+i\s+look|"
+            r"analyze\s+(?:my\s+)?(?:camera|webcam)|check\s+(?:my\s+)?(?:camera|webcam)|"
+            r"camera\s+dekho|kya\s+dikh\s+raha\s+hai|mere\s+haath\s+mein\s+kya\s+hai|main\s+kaisa\s+lag\s+raha)\b",
+            low,
+        ):
             return IntentMatch("analyze_camera", {"question": raw})
 
         # Smart Home & IoT Control (Home Assistant / ESP32 / MQTT / Local State)
@@ -517,7 +523,7 @@ class IntentRouter:
         if m and "screen" not in m.group(1) and "brightness" not in m.group(1):
             return IntentMatch("control_smart_device", {"device": m.group(1).strip(), "action": "dim", "level": int(m.group(2))})
         m = re.match(r"^(?:turn|switch)\s+(on|off)\s+(?:the\s+)?([a-z0-9\s]+)$", low)
-        if m and not re.search(r"\b(?:volume|brightness|pc|computer|system|voice)\b", m.group(2)):
+        if m and not re.search(r"\b(?:volume|brightness|pc|computer|system|voice|camera|webcam)\b", m.group(2)):
             return IntentMatch("control_smart_device", {"device": m.group(2).strip(), "action": m.group(1)})
 
         # Developer tools, Coding Workflows & Human-in-the-Loop Guarded Operations

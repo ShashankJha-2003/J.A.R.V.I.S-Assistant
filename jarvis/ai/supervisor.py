@@ -310,8 +310,8 @@ class AgentSupervisor:
         if not low:
             return SUB_AGENTS["memory_productivity_agent"]
 
-        # High-priority direct vision routing ("what's on my screen", "look at camera")
-        if re.search(r"\b(?:on\s+my\s+screen|see\s+my\s+screen|error\s+on\s+screen|what'?s\s+open\s+right\s+now|webcam|camera)\b", low):
+        # High-priority direct vision routing ("what's on my screen", "look at camera", "can you see me")
+        if re.search(r"\b(?:on\s+my\s+screen|see\s+my\s+screen|error\s+on\s+screen|what'?s\s+open\s+right\s+now|webcam|camera|can\s+you\s+see\s+me|what\s+am\s+i\s+holding|look\s+at\s+me)\b", low):
             return SUB_AGENTS["research_web_agent"]
 
         # High-priority coding / git / test / shell routing

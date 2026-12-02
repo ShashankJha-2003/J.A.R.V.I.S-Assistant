@@ -11,9 +11,11 @@
   const canvas = $("avatarCanvas");
   const ctx = canvas.getContext("2d");
 
-  const ASSET_VER = "42";
+  const ASSET_VER = "43";
   const DEFAULT_VOICE_ID = "piper:hi_IN-pratham-medium";
   const STATIC_VOICE_KEY = "jarvis_static_voice_uri_v42";
+  const STATIC_GEMINI_KEY_STORAGE = "jarvis_browser_gemini_key";
+  const STATIC_GEMINI_MODEL_STORAGE = "jarvis_browser_gemini_model";
   const voiceDebug = (window.__JARVIS_VOICE_DEBUG__ = {
     activeVoice: DEFAULT_VOICE_ID,
     lastVoiceId: null,
@@ -1788,11 +1790,14 @@
       setState("idle");
       updateBrainBadge({ provider: "free-ai", model: "live-web-demo" });
       if ($("btnLocalMic")) $("btnLocalMic").classList.add("hidden");
-      if ($("btnVisionScreen")) $("btnVisionScreen").classList.add("hidden");
-      if ($("brainPillLabel")) $("brainPillLabel").textContent = "🌐 Live Web AI";
+      if ($("brainPillLabel")) {
+        let hasGem = false;
+        try { hasGem = Boolean(localStorage.getItem(STATIC_GEMINI_KEY_STORAGE)); } catch (_) { }
+        $("brainPillLabel").textContent = hasGem ? "🧠 Gemini Vision AI" : "🌐 Live Web AI";
+      }
       if (!chatHistoryLoaded) {
         chatHistoryLoaded = true;
-        appendChatMessage("assistant", "Hey there! You're viewing J.A.R.V.I.S. live on GitHub Pages — talk, type, try expressions, or drag my face 360°!", "jarvis");
+        appendChatMessage("assistant", "Hey there! You're viewing J.A.R.V.I.S. live — talk, type, open 📷 Camera so I can see and interact with you, or drag my face 360°!", "jarvis");
       }
       loadAllVoices();
       return;
@@ -2074,6 +2079,15 @@
     const preExpr = inferInterimExpression(cleaned);
     setExpression(preExpr || "thinking", 3000);
     triggerNod(3.0, 200);
+
+    // Interactive Browser Camera & Live Vision Commands (Works identically on Localhost + GitHub Pages)
+    if (window.JarvisCameraVision) {
+      const camIntent = window.JarvisCameraVision.classifyCameraIntent(cleaned, cameraState.active);
+      if (camIntent) {
+        handleCameraVoiceOrChatIntent(camIntent);
+        return;
+      }
+    }
 
     if (IS_STATIC_DEMO) {
       handleStaticCommand(cleaned);
@@ -2401,6 +2415,560 @@
   if ($("btnChatToggle")) {
     $("btnChatToggle").addEventListener("click", () => toggleChatDrawer());
   }
+  // =========================================================================
+  // 10b. Live Tab Camera Access, Real-Time Vision AI & Interactive Watch Mode
+  // =========================================================================
+  const cameraState = {
+    active: false,
+    stream: null,
+    facingMode: "user",
+    watchEnabled: false,
+    detectTimer: null,
+    detecting: false,
+    analyzing: false,
+    analyzeSeq: 0,
+    detections: [],
+    metrics: null,
+    prevSample: null,
+    lastWatchSpokenAt: 0,
+    lastSeenObjects: new Set(),
+    pendingNewObj: null,
+    pendingNewObjHits: 0,
+    hadPerson: false,
+  };
+
+  const cameraDebug = (window.__JARVIS_CAMERA_DEBUG__ = {
+    active: false,
+    permissionState: "prompt",
+    facingMode: "user",
+    videoWidth: 0,
+    videoHeight: 0,
+    modelStatus: "idle",
+    lastObjects: [],
+    lastMetrics: null,
+    lastReply: null,
+    lastProvider: null,
+    lastError: null,
+    watchEnabled: false,
+    captureCount: 0,
+  });
+
+  function getBrowserGeminiConfig() {
+    try {
+      const key = (localStorage.getItem(STATIC_GEMINI_KEY_STORAGE) || "").trim();
+      const model = (localStorage.getItem(STATIC_GEMINI_MODEL_STORAGE) || "gemini-2.5-flash").trim();
+      return { key, model };
+    } catch (_) {
+      return { key: "", model: "gemini-2.5-flash" };
+    }
+  }
+
+  function syncCameraDebug() {
+    const vid = $("cameraVideo");
+    cameraDebug.active = cameraState.active;
+    cameraDebug.facingMode = cameraState.facingMode;
+    cameraDebug.videoWidth = vid ? vid.videoWidth || 0 : 0;
+    cameraDebug.videoHeight = vid ? vid.videoHeight || 0 : 0;
+    cameraDebug.modelStatus = window.JarvisCameraVision ? window.JarvisCameraVision.status : "unavailable";
+    cameraDebug.lastObjects = cameraState.detections.map((d) => d.label);
+    cameraDebug.lastMetrics = cameraState.metrics
+      ? {
+          lighting: cameraState.metrics.lighting,
+          centerColor: cameraState.metrics.centerColor,
+          overallTone: cameraState.metrics.overallTone,
+          brightness: cameraState.metrics.brightness,
+        }
+      : null;
+    cameraDebug.watchEnabled = cameraState.watchEnabled;
+  }
+
+  function renderCameraTags(detections, metrics) {
+    const wrap = $("cameraTags");
+    const badge = $("cameraVisionBadge");
+    if (badge && window.JarvisCameraVision) {
+      const st = window.JarvisCameraVision.status;
+      badge.classList.toggle("ready", st === "ready");
+      badge.textContent =
+        st === "ready"
+          ? "VISION READY"
+          : st === "loading"
+            ? "LOADING AI..."
+            : st === "unavailable"
+              ? "LIVE FEED"
+              : "VISION AI";
+    }
+    if (!wrap) return;
+    const list = Array.isArray(detections) ? detections : [];
+    const seen = new Set();
+    const chips = [];
+    for (const d of list) {
+      if (seen.has(d.label)) continue;
+      seen.add(d.label);
+      const cls = d.label === "person" ? "camera-tag person" : "camera-tag";
+      chips.push(`<span class="${cls}">${d.label} ${Math.round((d.score || 0) * 100)}%</span>`);
+      if (chips.length >= 4) break;
+    }
+    if (!chips.length) {
+      const statusText =
+        window.JarvisCameraVision && window.JarvisCameraVision.status === "loading"
+          ? "Loading real-time vision model..."
+          : metrics
+            ? `Live • ${metrics.lighting} light • ${metrics.centerColor}`
+            : "Camera active — ask me what I see!";
+      chips.push(`<span class="camera-tag muted">${statusText}</span>`);
+    }
+    wrap.innerHTML = chips.join("");
+  }
+
+  function captureVideoFrameJpeg(videoEl, maxDim = 768) {
+    if (!videoEl || !(videoEl.videoWidth > 0 && videoEl.videoHeight > 0)) return null;
+    const cap = document.createElement("canvas");
+    const w0 = videoEl.videoWidth;
+    const h0 = videoEl.videoHeight;
+    const scale = Math.min(1, maxDim / Math.max(w0, h0));
+    cap.width = Math.max(160, Math.round(w0 * scale));
+    cap.height = Math.max(120, Math.round(h0 * scale));
+    cap.getContext("2d").drawImage(videoEl, 0, 0, cap.width, cap.height);
+    cameraDebug.captureCount += 1;
+    return cap.toDataURL("image/jpeg", 0.82);
+  }
+
+  function scheduleNextCameraTick(delayMs = 1100) {
+    if (cameraState.detectTimer) {
+      clearTimeout(cameraState.detectTimer);
+      cameraState.detectTimer = null;
+    }
+    if (!cameraState.active) return;
+    cameraState.detectTimer = setTimeout(async () => {
+      await runCameraDetectionTick();
+      if (cameraState.active) scheduleNextCameraTick(1100);
+    }, delayMs);
+  }
+
+  async function runCameraDetectionTick() {
+    if (!cameraState.active || cameraState.detecting || cameraState.analyzing) return;
+    const vid = $("cameraVideo");
+    const overlay = $("cameraOverlayCanvas");
+    if (!vid || vid.readyState < 2 || !(vid.videoWidth > 0)) return;
+
+    cameraState.detecting = true;
+    try {
+      const cv = window.JarvisCameraVision;
+      if (cv) {
+        const metrics = cv.analyzeFrameMetrics(vid, cameraState.prevSample);
+        cameraState.prevSample = metrics.sample;
+        cameraState.metrics = metrics;
+
+        // Only run MobileNet inference once model is ready & avatar isn't actively playing audio
+        let dets = cameraState.detections;
+        if (cv.status === "ready" && avatar.state !== "speaking") {
+          dets = await cv.detectObjects(vid, 0.46);
+          if (!cameraState.active) return;
+          cameraState.detections = dets;
+        }
+        cv.drawDetections(overlay, dets, vid.videoWidth, vid.videoHeight, cameraState.facingMode === "user");
+        renderCameraTags(dets, metrics);
+        syncCameraDebug();
+
+        // Proactive ✨ Watch mode: react naturally when user holds up a new item or returns to view
+        if (
+          cameraState.watchEnabled &&
+          !cameraState.analyzing &&
+          avatar.state === "idle" &&
+          !avatar.activeAudioEl &&
+          performance.now() - cameraState.lastWatchSpokenAt > 14000
+        ) {
+          const nonPerson = Array.from(new Set(dets.filter((d) => d.label !== "person").map((d) => d.label)));
+          const hasPerson = dets.some((d) => d.label === "person");
+          const freshObj = nonPerson.find((o) => !cameraState.lastSeenObjects.has(o));
+
+          if (freshObj) {
+            if (cameraState.pendingNewObj === freshObj) {
+              cameraState.pendingNewObjHits += 1;
+            } else {
+              cameraState.pendingNewObj = freshObj;
+              cameraState.pendingNewObjHits = 1;
+            }
+            if (cameraState.pendingNewObjHits >= 2) {
+              cameraState.lastWatchSpokenAt = performance.now();
+              cameraState.pendingNewObj = null;
+              cameraState.pendingNewObjHits = 0;
+              nonPerson.forEach((o) => cameraState.lastSeenObjects.add(o));
+              const watchMsg = `Hey, I just spotted a ${freshObj} in your camera view! Want to ask me anything about it?`;
+              await deliverCameraLocalReply(watchMsg, "surprised", "camera-watch");
+            }
+          } else {
+            cameraState.pendingNewObj = null;
+            cameraState.pendingNewObjHits = 0;
+            if (hasPerson && !cameraState.hadPerson) {
+              cameraState.lastWatchSpokenAt = performance.now();
+              await deliverCameraLocalReply("Welcome back! I can see you right on camera.", "smiling", "camera-watch");
+            }
+          }
+          cameraState.hadPerson = hasPerson;
+          if (!nonPerson.length) cameraState.lastSeenObjects.clear();
+        }
+      }
+    } finally {
+      cameraState.detecting = false;
+    }
+  }
+
+  async function deliverCameraLocalReply(replyText, expression = "smiling", provider = "camera-vision", card = null) {
+    cameraDebug.lastReply = replyText;
+    cameraDebug.lastProvider = provider;
+    setChatTyping(false);
+    $("liveJarvis").textContent = replyText;
+    appendChatMessage("assistant", replyText, provider);
+    if (card) showBentoCard(card);
+    setExpression(expression, 6000);
+    if (avatar.speakEnabled) {
+      await speakInBrowser(replyText, null, expression);
+    } else {
+      setState("idle");
+    }
+  }
+
+  async function startCamera({ silent = false, facingMode } = {}) {
+    ensureAudioContext();
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      const msg = "Camera access requires a secure browser tab (HTTPS or localhost) with getUserMedia support.";
+      cameraDebug.lastError = msg;
+      cameraDebug.permissionState = "unsupported";
+      if (!silent) await deliverCameraLocalReply(msg, "sad", "camera");
+      return false;
+    }
+
+    const targetFacing = facingMode || cameraState.facingMode || "user";
+    if (cameraState.stream) {
+      cameraState.stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) { } });
+      cameraState.stream = null;
+    }
+
+    let stream = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: targetFacing },
+          width: { ideal: 960 },
+          height: { ideal: 720 },
+        },
+        audio: false,
+      });
+    } catch (firstErr) {
+      // Retry with minimal constraints in case facingMode/resolution is unsupported
+      if (firstErr && (firstErr.name === "OverconstrainedError" || firstErr.name === "ConstraintNotSatisfiedError")) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        } catch (secondErr) {
+          firstErr = secondErr;
+        }
+      }
+      if (!stream) {
+        const errName = (firstErr && firstErr.name) || "CameraError";
+        cameraDebug.lastError = `${errName}: ${(firstErr && firstErr.message) || firstErr}`;
+        cameraDebug.permissionState = errName === "NotAllowedError" || errName === "PermissionDeniedError" ? "denied" : "error";
+        const msg =
+          cameraDebug.permissionState === "denied"
+            ? "Camera permission was blocked — click the camera/lock icon in your browser address bar, allow Camera for this tab, and click 📷 Camera again."
+            : errName === "NotFoundError" || errName === "DevicesNotFoundError"
+              ? "No webcam was detected on this device. Connect a camera and try again."
+              : `Could not open your camera (${errName}). Check if another app is using it.`;
+        if (!silent) await deliverCameraLocalReply(msg, "sad", "camera");
+        return false;
+      }
+    }
+
+    cameraState.stream = stream;
+    cameraState.facingMode = targetFacing;
+    cameraState.active = true;
+    cameraState.detections = [];
+    cameraState.prevSample = null;
+    cameraState.lastSeenObjects.clear();
+    cameraDebug.permissionState = "granted";
+    cameraDebug.lastError = null;
+
+    const vid = $("cameraVideo");
+    if (vid) {
+      vid.classList.toggle("mirrored", targetFacing === "user");
+      vid.srcObject = stream;
+      try {
+        await new Promise((resolve) => {
+          if (vid.readyState >= 1 && vid.videoWidth > 0) return resolve();
+          const done = () => resolve();
+          vid.addEventListener("loadedmetadata", done, { once: true });
+          setTimeout(done, 1500);
+        });
+        await vid.play();
+      } catch (_) { }
+    }
+
+    if ($("cameraPreviewCard")) $("cameraPreviewCard").classList.remove("hidden");
+    if ($("btnCameraToggle")) {
+      $("btnCameraToggle").classList.add("live");
+      $("btnCameraToggle").textContent = "📷 Camera ON";
+    }
+    renderCameraTags([], null);
+    syncCameraDebug();
+
+    // Warm up TF.js COCO-SSD model in background + start non-overlapping vision ticks
+    if (window.JarvisCameraVision) {
+      window.JarvisCameraVision.ensureModel().then(() => {
+        if (cameraState.active) runCameraDetectionTick();
+      });
+    }
+    scheduleNextCameraTick(180);
+
+    if (!silent) {
+      await deliverCameraLocalReply(
+        "Camera is live! I can see through your tab now — ask me what I see, hold up anything, or enable Watch mode.",
+        "smiling",
+        "camera"
+      );
+    }
+    return true;
+  }
+
+  function stopCamera({ silent = false } = {}) {
+    if (cameraState.detectTimer) {
+      clearTimeout(cameraState.detectTimer);
+      cameraState.detectTimer = null;
+    }
+    if (cameraState.stream) {
+      cameraState.stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) { } });
+      cameraState.stream = null;
+    }
+    const vid = $("cameraVideo");
+    if (vid) {
+      try { vid.pause(); } catch (_) { }
+      vid.srcObject = null;
+    }
+    const overlay = $("cameraOverlayCanvas");
+    if (overlay) {
+      const octx = overlay.getContext("2d");
+      if (octx) octx.clearRect(0, 0, overlay.width, overlay.height);
+    }
+    cameraState.active = false;
+    cameraState.analyzing = false;
+    cameraState.analyzeSeq += 1;
+    cameraState.watchEnabled = false;
+    cameraState.detections = [];
+    cameraState.prevSample = null;
+    cameraState.lastSeenObjects.clear();
+
+    if ($("cameraPreviewCard")) $("cameraPreviewCard").classList.add("hidden");
+    if ($("btnCameraToggle")) {
+      $("btnCameraToggle").classList.remove("live");
+      $("btnCameraToggle").textContent = "📷 Camera";
+    }
+    if ($("btnCamWatch")) {
+      $("btnCamWatch").classList.remove("active");
+      $("btnCamWatch").textContent = "✨ Watch";
+    }
+    syncCameraDebug();
+
+    if (!silent) {
+      deliverCameraLocalReply("Camera turned off. Let me know anytime you want me to look again!", "neutral", "camera");
+    }
+  }
+
+  async function flipCamera({ silent = false } = {}) {
+    const next = cameraState.facingMode === "user" ? "environment" : "user";
+    const ok = await startCamera({ silent: true, facingMode: next });
+    if (ok && !silent) {
+      await deliverCameraLocalReply(
+        `Switched to ${next === "user" ? "front" : "rear"} camera.`,
+        "smiling",
+        "camera"
+      );
+    }
+    return ok;
+  }
+
+  function toggleCameraWatch(force) {
+    const next = typeof force === "boolean" ? force : !cameraState.watchEnabled;
+    cameraState.watchEnabled = next;
+    if ($("btnCamWatch")) {
+      $("btnCamWatch").classList.toggle("active", next);
+      $("btnCamWatch").textContent = next ? "✨ Watching" : "✨ Watch";
+    }
+    syncCameraDebug();
+    return next;
+  }
+
+  async function analyzeLiveCamera(
+    question = "Describe what you see right now.",
+    { autoOpen = true, announceUser = false } = {}
+  ) {
+    ensureAudioContext();
+    const mySeq = ++cameraState.analyzeSeq;
+    cameraState.analyzing = true;
+
+    try {
+      if (!cameraState.active) {
+        if (!autoOpen) return;
+        const started = await startCamera({ silent: true });
+        if (!started || mySeq !== cameraState.analyzeSeq) {
+          setChatTyping(false);
+          setState("idle");
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      if (mySeq !== cameraState.analyzeSeq) return;
+
+      if (announceUser) {
+        $("liveYou").textContent = `"${question}"`;
+        appendChatMessage("user", question, "camera");
+      }
+      setChatTyping(true);
+      setState("processing");
+      setExpression("thinking", 4500);
+
+      const vid = $("cameraVideo");
+      const cv = window.JarvisCameraVision;
+      let dets = cameraState.detections || [];
+      let metrics = cameraState.metrics;
+      if (cv && vid && vid.videoWidth > 0) {
+        metrics = cv.analyzeFrameMetrics(vid, cameraState.prevSample);
+        cameraState.prevSample = metrics.sample;
+        cameraState.metrics = metrics;
+        // Run fresh object detection with a tight 1.8s cap so "See & Describe" is ALWAYS snappy
+        if (cv.status === "ready") {
+          const freshDets = await Promise.race([
+            cv.detectObjects(vid, 0.44),
+            new Promise((r) => setTimeout(() => r(null), 1800)),
+          ]);
+          if (Array.isArray(freshDets)) {
+            dets = freshDets;
+            cameraState.detections = freshDets;
+          }
+        }
+        cv.drawDetections($("cameraOverlayCanvas"), dets, vid.videoWidth, vid.videoHeight, cameraState.facingMode === "user");
+        renderCameraTags(dets, metrics);
+        syncCameraDebug();
+      }
+
+      const dataUrl = captureVideoFrameJpeg(vid, 768);
+      const detectedLabels = Array.from(new Set(dets.map((d) => d.label)));
+      const sceneSummary = cv ? cv.summarizeScene(dets, metrics) : "";
+      const langStyle = cv ? cv.detectLangStyle(question) : "english";
+
+      // Path 1: Localhost Backend (/api/vision/analyze) — uses Vision LLM or COCO-SSD + speaks via Pratham WS audio
+      if (!IS_STATIC_DEMO && dataUrl) {
+        try {
+          const resp = await fetch("/api/vision/analyze", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              image_base64: dataUrl,
+              mime_type: "image/jpeg",
+              question,
+              speak: avatar.speakEnabled,
+              source: "camera",
+              detected_objects: detectedLabels,
+              scene_summary: sceneSummary,
+              language: langStyle,
+            }),
+          });
+          if (resp.ok) {
+            const payload = await resp.json();
+            cameraDebug.lastReply = payload.reply || null;
+            cameraDebug.lastProvider = `${payload.provider || "vision"}/${payload.model || "live"}`;
+            syncCameraDebug();
+            return payload;
+          }
+        } catch (err) {
+          cameraDebug.lastError = String(err && err.message ? err.message : err);
+        }
+      }
+
+      // Path 2: Browser-Native Vision (GitHub Pages OR Offline Fallback)
+      let reply = "";
+      let prov = "vision-live";
+      const gem = getBrowserGeminiConfig();
+      if (cv && gem.key && dataUrl) {
+        try {
+          const gemReply = await cv.askGeminiVision(gem.key, gem.model, question, dataUrl, "camera");
+          if (gemReply) {
+            reply = gemReply;
+            prov = `gemini/${gem.model}`;
+          }
+        } catch (_) { }
+      }
+      if (!reply && cv) {
+        reply = cv.buildNaturalVisualReply(question, dets, metrics, "camera");
+        prov = cv.status === "ready" ? "coco-ssd" : "camera-live";
+      }
+      if (!reply) {
+        reply = "Your camera feed is live and clear! Ask me anything or connect Gemini in AI Brain for deep scene reading.";
+      }
+
+      const hasPerson = detectedLabels.includes("person");
+      const expr = hasPerson || /see you|sharp|looking/i.test(reply) ? "smiling" : "happy";
+      const card = {
+        icon: "📷",
+        title: "Camera Vision",
+        subtitle: detectedLabels.length ? `Detected: ${detectedLabels.slice(0, 4).join(", ")}` : (sceneSummary || "Live Camera Feed").slice(0, 100),
+        status: "ok",
+        metrics: [
+          { label: "ENGINE", value: prov.toUpperCase().slice(0, 14) },
+          { label: "OBJECTS", value: String(detectedLabels.length) },
+        ],
+      };
+      await deliverCameraLocalReply(reply, expr, prov, card);
+      return { ok: true, reply, provider: prov, detected_objects: detectedLabels };
+    } finally {
+      if (mySeq === cameraState.analyzeSeq) {
+        cameraState.analyzing = false;
+      }
+      syncCameraDebug();
+    }
+  }
+
+  async function handleCameraVoiceOrChatIntent(intent) {
+    if (!intent) return;
+    if (intent.action === "open") {
+      if (cameraState.active) {
+        await analyzeLiveCamera("Describe what you see right now.", { autoOpen: false });
+      } else {
+        const ok = await startCamera({ silent: true });
+        if (ok) {
+          await new Promise((r) => setTimeout(r, 340));
+          await analyzeLiveCamera("Your camera just opened — greet me warmly and tell me briefly what you see.", { autoOpen: false });
+        } else {
+          setChatTyping(false);
+          setState("idle");
+        }
+      }
+      return;
+    }
+    if (intent.action === "close") {
+      stopCamera({ silent: false });
+      return;
+    }
+    if (intent.action === "flip") {
+      await flipCamera({ silent: false });
+      return;
+    }
+    if (intent.action === "watch_on") {
+      if (!cameraState.active) {
+        const ok = await startCamera({ silent: true });
+        if (!ok) { setChatTyping(false); setState("idle"); return; }
+      }
+      toggleCameraWatch(true);
+      await deliverCameraLocalReply("Watch mode is ON — I'll keep an eye on the camera and react whenever you hold something up!", "happy", "camera");
+      return;
+    }
+    if (intent.action === "watch_off") {
+      toggleCameraWatch(false);
+      await deliverCameraLocalReply("Watch mode paused — your camera preview stays open whenever you want to ask me something.", "smiling", "camera");
+      return;
+    }
+    // "describe" / contextual live visual question
+    await analyzeLiveCamera(intent.question || "What do you see right now?", { autoOpen: true });
+  }
+
   async function captureAndAnalyzeBrowserScreen() {
     ensureAudioContext();
     if (navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia) {
@@ -2417,26 +2985,91 @@
         stream.getTracks().forEach((tr) => tr.stop());
 
         const dataUrl = cap.toDataURL("image/jpeg", 0.82);
+        const question = "Summarize what is on my screen and point out any errors or important details.";
         $("liveYou").textContent = '"Analyze my screen"';
         appendChatMessage("user", "Analyze my screen", "vision");
         setChatTyping(true);
         setState("processing");
         setExpression("thinking", 4000);
-        await fetch("/api/vision/analyze", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            image_base64: dataUrl,
-            mime_type: "image/jpeg",
-            question: "Summarize what is on my screen and point out any errors or important details.",
-            speak: avatar.speakEnabled,
-          }),
-        });
+
+        const cv = window.JarvisCameraVision;
+        const dets = cv ? await cv.detectObjects(cap, 0.45) : [];
+        const metrics = cv ? cv.analyzeFrameMetrics(cap) : null;
+        const detectedLabels = Array.from(new Set(dets.map((d) => d.label)));
+        const sceneSummary = cv ? cv.summarizeScene(dets, metrics) : "";
+
+        if (!IS_STATIC_DEMO) {
+          await fetch("/api/vision/analyze", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              image_base64: dataUrl,
+              mime_type: "image/jpeg",
+              question,
+              speak: avatar.speakEnabled,
+              source: "screen",
+              detected_objects: detectedLabels,
+              scene_summary: sceneSummary,
+            }),
+          });
+          return;
+        }
+
+        // Static / GitHub Pages Screen Vision
+        let reply = "";
+        let prov = "screen-vision";
+        const gem = getBrowserGeminiConfig();
+        if (cv && gem.key) {
+          const gemReply = await cv.askGeminiVision(gem.key, gem.model, question, dataUrl, "screen");
+          if (gemReply) { reply = gemReply; prov = `gemini/${gem.model}`; }
+        }
+        if (!reply && cv) {
+          reply = cv.buildNaturalVisualReply(question, dets, metrics, "screen");
+        }
+        await deliverCameraLocalReply(
+          reply || "Captured your screen frame! Add a Gemini API key in AI Brain for deep text and code analysis.",
+          "thinking",
+          prov,
+          { icon: "👁", title: "Screen Vision", subtitle: `${cap.width}×${cap.height} Frame Analyzed`, status: "ok" }
+        );
         return;
       } catch (_) { }
     }
-    sendCommand("what's on my screen", "vision_btn");
+    if (!IS_STATIC_DEMO) {
+      sendCommand("what's on my screen", "vision_btn");
+    } else {
+      await deliverCameraLocalReply("Screen sharing was cancelled — click 👁 Screen again and choose a tab or window to share.", "neutral", "vision");
+    }
   }
+
+  if ($("btnCameraToggle")) {
+    $("btnCameraToggle").addEventListener("click", () => {
+      if (cameraState.active) stopCamera({ silent: false });
+      else startCamera({ silent: false });
+    });
+  }
+  if ($("btnCamClose")) {
+    $("btnCamClose").addEventListener("click", () => stopCamera({ silent: false }));
+  }
+  if ($("btnCamFlip")) {
+    $("btnCamFlip").addEventListener("click", () => flipCamera({ silent: true }));
+  }
+  if ($("btnCamDescribe")) {
+    $("btnCamDescribe").addEventListener("click", () => {
+      analyzeLiveCamera("What do you see right now?", { autoOpen: true, announceUser: true });
+    });
+  }
+  if ($("btnCamWatch")) {
+    $("btnCamWatch").addEventListener("click", () => {
+      const enabled = toggleCameraWatch();
+      $("liveJarvis").textContent = enabled
+        ? "Watch mode active — hold up anything to the camera and I'll react!"
+        : "Watch mode paused — click See & Describe or ask me anytime.";
+    });
+  }
+  window.addEventListener("beforeunload", () => {
+    if (cameraState.active) stopCamera({ silent: true });
+  });
 
   if ($("btnVisionScreen")) {
     $("btnVisionScreen").addEventListener("click", captureAndAnalyzeBrowserScreen);
@@ -2542,6 +3175,19 @@
     modal.classList.remove("hidden");
     $("llmFeedback").textContent = "";
     $("llmFeedback").classList.remove("error");
+
+    if (IS_STATIC_DEMO) {
+      const gem = getBrowserGeminiConfig();
+      $("llmProviderSelect").value = "gemini";
+      $("inputGeminiModel").value = gem.model || "gemini-2.5-flash";
+      $("badgeGemini").textContent = gem.key ? "✓ Saved in browser" : "Optional for deep Vision AI";
+      $("llmCurrentStatus").textContent = gem.key
+        ? `Gemini Vision active (${gem.model}) + Built-in Live Camera Vision`
+        : "Built-in Live Camera Vision (COCO-SSD) + Web AI active — add an optional Gemini key for deep visual scene reading";
+      syncLlmModalFields();
+      return;
+    }
+
     try {
       const [diag, st] = await Promise.all([
         fetch("/api/llm/status").then((r) => r.json()),
@@ -2582,6 +3228,31 @@
   async function submitLlmConfig(testConnection) {
     const fb = $("llmFeedback");
     fb.classList.remove("error");
+
+    if (IS_STATIC_DEMO) {
+      const gemKey = $("inputGeminiKey").value.trim();
+      const gemModel = ($("inputGeminiModel").value || "gemini-2.5-flash").trim();
+      try {
+        if (gemKey) localStorage.setItem(STATIC_GEMINI_KEY_STORAGE, gemKey);
+        localStorage.setItem(STATIC_GEMINI_MODEL_STORAGE, gemModel);
+      } catch (_) { }
+      const saved = getBrowserGeminiConfig();
+      if ($("badgeGemini")) $("badgeGemini").textContent = saved.key ? "✓ Saved in browser" : "Optional for deep Vision AI";
+      if ($("brainPillLabel")) $("brainPillLabel").textContent = saved.key ? "🧠 Gemini Vision AI" : "🌐 Live Web AI";
+      $("llmCurrentStatus").textContent = saved.key
+        ? `Gemini Vision active (${saved.model}) + Built-in Live Camera Vision`
+        : "Built-in Live Camera Vision (COCO-SSD) + Web AI active";
+      if ($("llmVoiceSelect")) {
+        const vChoice = $("llmVoiceSelect").value;
+        if (vChoice && vChoice !== "cloned") selectFavouriteVoice(vChoice);
+      }
+      fb.textContent = saved.key
+        ? "Saved in your browser! Live Camera & Screen Vision will now use Gemini Vision."
+        : "Settings saved! Built-in Live Camera Vision works with zero API keys.";
+      $("inputGeminiKey").value = "";
+      return;
+    }
+
     fb.textContent = testConnection ? "Testing live AI connection..." : "Saving configuration...";
     const body = {
       llm_provider: $("llmProviderSelect").value,
@@ -3167,6 +3838,7 @@
     if (!drawer) return;
     const shouldOpen = typeof force === "boolean" ? force : drawer.classList.contains("hidden");
     drawer.classList.toggle("hidden", !shouldOpen);
+    document.body.classList.toggle("voice-drawer-open", shouldOpen);
     if (btn) btn.classList.toggle("active", shouldOpen);
     if (shouldOpen) loadAllVoices();
   }
@@ -3239,8 +3911,11 @@
       toggleChatDrawer(true);
     } else if (e.key === "v" || e.key === "V") {
       e.preventDefault();
-      ensureAudioContext();
-      sendCommand("what's on my screen", "vision_key");
+      captureAndAnalyzeBrowserScreen();
+    } else if (e.key === "k" || e.key === "K") {
+      e.preventDefault();
+      if (cameraState.active) stopCamera({ silent: false });
+      else startCamera({ silent: false });
     }
   });
 

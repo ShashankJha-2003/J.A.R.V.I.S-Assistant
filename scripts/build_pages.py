@@ -15,8 +15,8 @@ def build_pages() -> None:
         shutil.rmtree(DOCS)
     DOCS.mkdir(parents=True, exist_ok=True)
 
-    # Copy core assets (CSS, JS, in-browser Piper WASM engine, 10 expressions + blinking, 72 turntable frames, 35 real-video mouth frames)
-    for item in ("styles.css", "piper_browser.js", "app.js"):
+    # Copy core assets (CSS, JS, in-browser Piper WASM + Camera Vision engines, 10 expressions + blinking, 72 turntable frames, 35 real-video mouth frames)
+    for item in ("styles.css", "piper_browser.js", "camera_vision.js", "app.js"):
         src_item = SRC / item
         if src_item.exists():
             shutil.copy2(src_item, DOCS / item)
@@ -29,6 +29,7 @@ def build_pages() -> None:
     html = (SRC / "index.html").read_text(encoding="utf-8")
     html = html.replace('href="/static/styles.css', 'href="./styles.css')
     html = html.replace('src="/static/piper_browser.js', 'src="./piper_browser.js')
+    html = html.replace('src="/static/camera_vision.js', 'src="./camera_vision.js')
     html = html.replace('src="/static/app.js', 'src="./app.js')
     html = html.replace(
         "<script src=\"./app.js",

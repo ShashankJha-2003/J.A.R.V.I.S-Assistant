@@ -96,8 +96,12 @@ class TurnCheckRequest(BaseModel):
 class VisionFrameRequest(BaseModel):
     image_base64: str = Field(..., min_length=20)
     mime_type: str = "image/jpeg"
-    question: str = "Describe what is currently shown on my screen and highlight any errors or key info."
+    question: str = "Describe what you see concisely and naturally."
     speak: bool = True
+    source: str = Field(default="camera", max_length=32)
+    detected_objects: list[str] = Field(default_factory=list)
+    scene_summary: str = Field(default="", max_length=500)
+    language: str = Field(default="english", max_length=24)
 
 
 class VoicePreviewRequest(BaseModel):
@@ -183,6 +187,7 @@ def create_app(engine: JarvisEngine | None = None, start_background_tasks: bool 
     async def add_private_network_access_header(request, call_next):
         resp = await call_next(request)
         resp.headers["Access-Control-Allow-Private-Network"] = "true"
+        resp.headers["Permissions-Policy"] = "camera=(self), microphone=(self), display-capture=(self)"
         return resp
 
     @app.middleware("http")
@@ -364,55 +369,193 @@ def create_app(engine: JarvisEngine | None = None, start_background_tasks: bool 
     @app.post("/api/vision/analyze")
     async def analyze_browser_vision_frame(req: VisionFrameRequest) -> dict[str, Any]:
         import time as _time
-        from jarvis.ai.providers import OllamaProvider, resolve_llm_provider
+        from jarvis.ai.providers import FreeOpenAIProvider, OllamaProvider, resolve_llm_provider
+        from jarvis.ai.supervisor import detect_language_style
+
+        is_camera = (req.source or "camera").strip().lower() != "screen"
+        skill_name = "analyze_camera" if is_camera else "analyze_screen"
+        prefix = "vision_cam" if is_camera else "vision_screen"
 
         raw_b64 = req.image_base64.split(",", 1)[-1].strip()
-        snap_path = jarvis_engine.config.captures_dir / f"vision_browser_{_time.strftime('%Y%m%d_%H%M%S')}.jpg"
+        snap_path = jarvis_engine.config.captures_dir / f"{prefix}_{_time.strftime('%Y%m%d_%H%M%S')}.jpg"
         try:
+            jarvis_engine.config.captures_dir.mkdir(parents=True, exist_ok=True)
             snap_path.write_bytes(base64.b64decode(raw_b64))
         except Exception:
             pass
+
+        detected = [str(o).strip() for o in (req.detected_objects or []) if str(o).strip()][:12]
+        scene_summary = (req.scene_summary or "").strip()
+        lang_hint = (req.language or "").strip().lower()
+        detected_lang = detect_language_style(req.question)
+        if lang_hint not in ("hindi", "hinglish", "english"):
+            lang_hint = detected_lang
+        elif detected_lang in ("hindi", "hinglish"):
+            lang_hint = detected_lang
+
+        lang_rule = {
+            "hindi": "Respond naturally in Hindi (Devanagari) in 1-2 short, conversational sentences.",
+            "hinglish": "Respond naturally in friendly Hinglish in 1-2 short, conversational sentences.",
+        }.get(lang_hint, "Respond naturally in clear English in 1-2 short, conversational sentences.")
 
         provider = resolve_llm_provider(jarvis_engine.config)
         if isinstance(provider, OllamaProvider) and not await provider.is_available():
             provider = None
 
-        if provider is not None:
+        ollama_is_vision = False
+        if isinstance(provider, OllamaProvider):
+            m_low = (provider.model or "").lower()
+            ollama_is_vision = any(
+                tag in m_low
+                for tag in ("llava", "bakllava", "moondream", "vision", "minicpm-v", "qwen2-vl", "qwen2.5vl", "pixtral", "gemma3")
+            )
+
+        supports_image_vision = (
+            provider is not None
+            and not isinstance(provider, FreeOpenAIProvider)
+            and (not isinstance(provider, OllamaProvider) or ollama_is_vision)
+        )
+        reply = ""
+        prov_label, mod_label = "vision", "live-camera" if is_camera else "browser-capture"
+
+        if supports_image_vision and provider is not None:
+            sensor_ctx = ""
+            if detected or scene_summary:
+                sensor_ctx = f"\nLive sensor hints: objects={', '.join(detected) or 'none'}; {scene_summary}"
+            vision_prompt = (
+                f"You are J.A.R.V.I.S. looking live through the user's {'webcam camera' if is_camera else 'screen'}.\n"
+                f"User asks: {req.question}{sensor_ctx}\n"
+                f"{lang_rule} Speak directly to the user ('you' / 'aap') without robotic filler."
+            )
             try:
                 resp = await provider.chat_with_image(
-                    prompt=req.question,
+                    prompt=vision_prompt,
                     image_b64=raw_b64,
                     mime_type=req.mime_type,
                 )
-                reply = resp.text or "I captured your screen frame cleanly."
-                prov_label, mod_label = resp.provider, resp.model
+                reply = (resp.text or "").strip()
+                if reply:
+                    prov_label, mod_label = resp.provider, resp.model
             except Exception as exc:
-                reply = f"Captured your screen frame to {snap_path.name}, but the vision model returned an error: {exc}"
-                prov_label, mod_label = "vision", "error"
-        else:
-            reply = (
-                f"Captured your screen frame cleanly ({snap_path.name}). "
-                "Connect Gemini, OpenAI, or Ollama Vision in the AI Brain panel at top-right so I can read and explain what's on your screen!"
-            )
+                if not detected and not scene_summary:
+                    reply = f"I captured the {'camera' if is_camera else 'screen'} frame, but the vision model hit an error: {exc}"
+                    prov_label, mod_label = "vision", "error"
+
+        # Zero-API-key live camera/screen understanding using COCO-SSD detections + live pixel scene analysis
+        if not reply and (detected or scene_summary):
+            if isinstance(provider, FreeOpenAIProvider):
+                try:
+                    obs_lines = []
+                    if detected:
+                        obs_lines.append(f"Detected objects in view: {', '.join(detected)}")
+                    if scene_summary:
+                        obs_lines.append(f"Scene details: {scene_summary}")
+                    sys_prompt = (
+                        f"You are J.A.R.V.I.S., a warm futuristic AI assistant actively seeing through the user's "
+                        f"{'live camera' if is_camera else 'shared screen'}. "
+                        f"Answer ONLY from the real live visual sensor observations provided — never invent unseen details. "
+                        f"{lang_rule}"
+                    )
+                    user_obs = "Live visual observation:\n" + "\n".join(obs_lines) + f"\n\nUser asks: {req.question}"
+                    resp = await asyncio.wait_for(
+                        provider.chat(
+                            messages=[{"role": "user", "content": user_obs}],
+                            system_prompt=sys_prompt,
+                            openai_tools=[],
+                            gemini_declarations=[],
+                            temperature=0.45,
+                        ),
+                        timeout=3.5,
+                    )
+                    if resp.text and resp.text.strip():
+                        reply = resp.text.strip()
+                        prov_label, mod_label = f"vision+{resp.provider}", "coco-ssd"
+                except Exception:
+                    reply = ""
+
+            if not reply:
+                has_person = any(o.lower() == "person" for o in detected)
+                non_person = [o for o in detected if o.lower() != "person"]
+                obj_text = ", ".join(non_person[:5])
+                if lang_hint == "hindi":
+                    if has_person and obj_text:
+                        reply = f"जी, मैं आपको कैमरे में साफ़ देख पा रहा हूँ, और आपके पास {obj_text} भी दिख रहा है।"
+                    elif has_person:
+                        reply = "जी, मैं आपको लाइव कैमरे में साफ़ देख पा रहा हूँ!" + (f" {scene_summary}" if scene_summary else "")
+                    elif obj_text:
+                        reply = f"मुझे कैमरे में {obj_text} दिखाई दे रहा है।"
+                    else:
+                        reply = f"कैमरा लाइव है! {scene_summary}"
+                elif lang_hint == "hinglish":
+                    if has_person and obj_text:
+                        reply = f"Haan, main aapko camera mein clearly dekh pa raha hoon, aur aapke saath {obj_text} bhi dikh raha hai!"
+                    elif has_person:
+                        reply = "Haan, main aapko live camera mein clearly dekh pa raha hoon!" + (f" {scene_summary}" if scene_summary else "")
+                    elif obj_text:
+                        reply = f"Mujhe live camera mein {obj_text} dikh raha hai."
+                    else:
+                        reply = f"Camera live hai! {scene_summary}"
+                else:
+                    if has_person and obj_text:
+                        reply = f"I can see you clearly on camera along with {obj_text}." + (f" {scene_summary}" if scene_summary else "")
+                    elif has_person:
+                        reply = "I can see you clearly right in front of the camera!" + (f" {scene_summary}" if scene_summary else "")
+                    elif obj_text:
+                        reply = f"Through your {'camera' if is_camera else 'screen'}, I can see {obj_text}." + (f" {scene_summary}" if scene_summary else "")
+                    else:
+                        reply = f"Your {'camera' if is_camera else 'screen'} feed is live — {scene_summary}"
+                prov_label, mod_label = "vision", "coco-ssd-local"
+
+        if not reply:
+            if is_camera:
+                reply = (
+                    "Your live camera feed is active and I captured a frame! "
+                    "Hold something up to the lens or connect Gemini Vision in AI Brain for deep scene reading."
+                )
+            else:
+                reply = (
+                    f"Captured your screen frame cleanly ({snap_path.name}). "
+                    "Connect Gemini, OpenAI, or Ollama Vision in the AI Brain panel at top-right so I can read and explain what's on your screen!"
+                )
             prov_label, mod_label = "vision", "browser-capture"
 
-        await jarvis_engine._deliver_reply(
+        expr = "smiling" if (is_camera and (any(o.lower() == "person" for o in detected) or "see you" in reply.lower())) else "thinking"
+        audio_b64 = await jarvis_engine._deliver_reply(
             text=reply,
             session_id=jarvis_engine.default_session_id,
             provider=prov_label,
             model=mod_label,
             tool_events=[
                 {
-                    "skill": "analyze_screen",
-                    "arguments": {"question": req.question},
-                    "result": {"ok": True, "message": reply, "data": {"path": str(snap_path), "resolution": "BROWSER"}},
+                    "skill": skill_name,
+                    "arguments": {"question": req.question, "source": "camera" if is_camera else "screen"},
+                    "result": {
+                        "ok": True,
+                        "message": reply,
+                        "data": {
+                            "path": str(snap_path),
+                            "resolution": "LIVE CAM" if is_camera else "BROWSER",
+                            "vision_provider": f"{prov_label}/{mod_label}",
+                            "detected_objects": detected,
+                        },
+                    },
                 }
             ],
             speak=req.speak,
             include_browser_audio=True,
-            expression="thinking",
+            expression=expr,
         )
-        return {"ok": True, "reply": reply, "path": str(snap_path)}
+        return {
+            "ok": True,
+            "reply": reply,
+            "path": str(snap_path),
+            "provider": prov_label,
+            "model": mod_label,
+            "source": "camera" if is_camera else "screen",
+            "detected_objects": detected,
+            "expression": expr,
+            "audio_base64": audio_b64,
+        }
 
     @app.get("/api/voices")
     async def list_voices_api(refresh: bool = False) -> dict[str, Any]:
@@ -504,7 +647,7 @@ def create_app(engine: JarvisEngine | None = None, start_background_tasks: bool 
     async def websocket_hud(ws: WebSocket) -> None:
         await ws_manager.connect(ws)
         try:
-            hello_payload = {**jarvis_engine.get_status(), "ui_version": 42}
+            hello_payload = {**jarvis_engine.get_status(), "ui_version": 43}
             await ws.send_text(json.dumps({"type": "hello", "payload": hello_payload}, ensure_ascii=False, default=str))
             while True:
                 msg = await ws.receive_json()

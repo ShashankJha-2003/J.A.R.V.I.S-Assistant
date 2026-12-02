@@ -488,3 +488,73 @@ async def test_hindi_hinglish_chat_first_utf8_ws_and_search_vs_action_routing(tm
             assert "भाई" in resp_frame or "यार" in resp_frame or "नमस्ते" in resp_frame
 
     await eng.stop()
+
+
+def test_camera_permissions_policy_and_live_camera_vision_endpoint(tmp_path: Path) -> None:
+    import base64
+
+    router = IntentRouter()
+    assert router.match("can you see me") is not None and router.match("can you see me").skill_name == "analyze_camera"
+    assert router.match("what am i holding") is not None and router.match("what am i holding").skill_name == "analyze_camera"
+    assert router.match("mere haath mein kya hai") is not None and router.match("mere haath mein kya hai").skill_name == "analyze_camera"
+    # Turning camera on/off must NOT misroute to smart-home IoT device toggle
+    m_cam_on = router.match("turn on camera")
+    assert m_cam_on is None or m_cam_on.skill_name != "control_smart_device"
+
+    cfg = JarvisConfig(
+        llm_provider="offline",
+        speak_responses=False,
+        data_dir=tmp_path / "data_cam",
+        knowledge_dir=tmp_path / "kb_cam",
+        captures_dir=tmp_path / "cap_cam",
+    )
+    engine = JarvisEngine(config=cfg, enable_tts=False)
+    app = create_app(engine=engine, start_background_tasks=False)
+
+    fake_jpeg_b64 = base64.b64encode(b"\xff\xd8\xff\xe0" + b"\x00" * 64 + b"\xff\xd9").decode("ascii")
+    with TestClient(app) as client:
+        root_resp = client.get("/")
+        assert root_resp.status_code == 200
+        pp = root_resp.headers.get("permissions-policy", "")
+        assert "camera=(self)" in pp
+        assert "microphone=(self)" in pp
+        assert "display-capture=(self)" in pp
+
+        vis = client.post(
+            "/api/vision/analyze",
+            json={
+                "image_base64": f"data:image/jpeg;base64,{fake_jpeg_b64}",
+                "mime_type": "image/jpeg",
+                "question": "What am I holding?",
+                "speak": False,
+                "source": "camera",
+                "detected_objects": ["person", "cell phone"],
+                "scene_summary": "1 person in view; visible objects: cell phone; balanced lighting",
+                "language": "english",
+            },
+        )
+        assert vis.status_code == 200
+        data = vis.json()
+        assert data["ok"] is True
+        assert data["source"] == "camera"
+        assert "cell phone" in data["reply"].lower()
+        assert data["detected_objects"] == ["person", "cell phone"]
+        assert Path(data["path"]).exists()
+
+        # Hinglish camera question gets a friendly Hinglish visual reply
+        vis_hi = client.post(
+            "/api/vision/analyze",
+            json={
+                "image_base64": fake_jpeg_b64,
+                "mime_type": "image/jpeg",
+                "question": "Mere haath mein kya hai?",
+                "speak": False,
+                "source": "camera",
+                "detected_objects": ["person", "cup"],
+                "scene_summary": "1 person in view; visible objects: cup",
+                "language": "hinglish",
+            },
+        ).json()
+        assert vis_hi["ok"] is True
+        assert "cup" in vis_hi["reply"].lower()
+        assert "dikh" in vis_hi["reply"].lower() or "camera" in vis_hi["reply"].lower()

@@ -5,7 +5,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>J.A.R.V.I.S. — Interactive 360° Living Voice Avatar</title>
-  <link rel="stylesheet" href="/static/styles.css?v=42" />
+  <link rel="stylesheet" href="/static/styles.css?v=43" />
 </head>
 
 <body data-ui-mode="face" data-jarvis-state="idle">
@@ -139,6 +139,7 @@
         <div class="stack-chips" id="stackChips">
           <span class="stack-chip">🧠 4 Sub-Agents</span>
           <span class="stack-chip">🎙 Semantic Turn VAD</span>
+          <span class="stack-chip">📷 Live Camera Vision</span>
           <span class="stack-chip">👁 Screen Vision</span>
           <span class="stack-chip">🔌 MCP JSON-RPC</span>
           <span class="stack-chip">📚 PDF &amp; Code RAG</span>
@@ -223,6 +224,9 @@
       </button>
       <button class="pill-btn" id="btnChatToggle" title="Open Typing Chat (/ or C)">
         💬 Chat
+      </button>
+      <button class="pill-btn" id="btnCameraToggle" title="Live Camera Vision — Let J.A.R.V.I.S. see &amp; interact (K)">
+        📷 Camera
       </button>
       <button class="pill-btn" id="btnVisionScreen" title="See &amp; Analyze My Screen (V)">
         👁 Screen
@@ -311,8 +315,41 @@
     <div class="voice-list" id="voiceList"></div>
   </aside>
 
-  <script src="/static/piper_browser.js?v=42"></script>
-  <script src="/static/app.js?v=42"></script>
+  <!-- Floating Liquid-Glass Live Camera Preview PiP (Works on Localhost + GitHub Pages) -->
+  <section class="camera-pip hidden" id="cameraPreviewCard" aria-label="J.A.R.V.I.S. Live Camera Vision">
+    <div class="camera-pip-head">
+      <div class="camera-pip-title">
+        <span class="camera-live-dot" id="cameraLiveDot"></span>
+        <span>LIVE CAM</span>
+        <span class="camera-vision-badge" id="cameraVisionBadge">VISION AI</span>
+      </div>
+      <div class="camera-pip-actions">
+        <button class="camera-icon-btn" id="btnCamFlip" type="button" title="Switch Front / Rear Camera">🔄</button>
+        <button class="bento-close" id="btnCamClose" type="button" title="Turn Off Camera">×</button>
+      </div>
+    </div>
+    <div class="camera-video-wrap">
+      <video id="cameraVideo" class="camera-video mirrored" autoplay playsinline muted></video>
+      <canvas id="cameraOverlayCanvas" class="camera-overlay"></canvas>
+    </div>
+    <div class="camera-tags" id="cameraTags">
+      <span class="camera-tag muted">Initializing vision sensors...</span>
+    </div>
+    <div class="camera-pip-controls">
+      <button class="camera-action-btn primary" id="btnCamDescribe" type="button"
+        title="Ask J.A.R.V.I.S. what it sees right now">
+        👁 See &amp; Describe
+      </button>
+      <button class="camera-action-btn" id="btnCamWatch" type="button"
+        title="Proactively react when you hold up new objects or step into view">
+        ✨ Watch
+      </button>
+    </div>
+  </section>
+
+  <script src="/static/piper_browser.js?v=43"></script>
+  <script src="/static/camera_vision.js?v=43"></script>
+  <script src="/static/app.js?v=43"></script>
 </body>
 
 </html>
