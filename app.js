@@ -11,7 +11,19 @@
   const canvas = $("avatarCanvas");
   const ctx = canvas.getContext("2d");
 
-  const ASSET_VER = "41";
+  const ASSET_VER = "42";
+  const DEFAULT_VOICE_ID = "piper:hi_IN-pratham-medium";
+  const STATIC_VOICE_KEY = "jarvis_static_voice_uri_v42";
+  const voiceDebug = (window.__JARVIS_VOICE_DEBUG__ = {
+    activeVoice: DEFAULT_VOICE_ID,
+    lastVoiceId: null,
+    lastSource: null,
+    lastMime: null,
+    lastBlobSize: 0,
+    lastError: null,
+    playCount: 0,
+    fallbackCount: 0,
+  });
   const TURNTABLE_COUNT = 72;
   const IS_STATIC_DEMO =
     Boolean(window.JARVIS_STATIC_MODE) ||
@@ -1207,20 +1219,23 @@
     avatar.pausedForSpeech = false;
   }
 
-  function base64ToAudioBlobUrl(base64Str, mimeType = "audio/mpeg") {
+  function base64ToAudioBlob(base64Str, mimeType = "audio/mpeg") {
     const binStr = atob(base64Str);
     const len = binStr.length;
     const bytes = new Uint8Array(len);
     for (let i = 0; i < len; i++) bytes[i] = binStr.charCodeAt(i);
-    const blob = new Blob([bytes], { type: mimeType || "audio/mpeg" });
-    return URL.createObjectURL(blob);
+    return new Blob([bytes], { type: mimeType || "audio/mpeg" });
+  }
+
+  function base64ToAudioBlobUrl(base64Str, mimeType = "audio/mpeg") {
+    return URL.createObjectURL(base64ToAudioBlob(base64Str, mimeType));
   }
 
   const LOCAL_TTS_ORIGIN = "http://127.0.0.1:8765";
   let localBridgeRetryAfter = 0;
 
   async function synthesizeViaBackend(text, explicitVoiceId = null) {
-    const vid = (explicitVoiceId || voiceStudio.activeVoice || "piper:hi_IN-pratham-medium").trim();
+    const vid = (explicitVoiceId || voiceStudio.activeVoice || DEFAULT_VOICE_ID).trim();
     if (!text || !vid) return null;
     const meta = voiceStudio.voices.find((v) => v.id === vid);
     if (meta && meta._browserVoice) return null;
@@ -1228,7 +1243,7 @@
     if (IS_STATIC_DEMO && Date.now() < localBridgeRetryAfter) return null;
     const url = IS_STATIC_DEMO ? `${LOCAL_TTS_ORIGIN}/api/voices/preview` : "/api/voices/preview";
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), IS_STATIC_DEMO ? 4500 : 20000);
+    const timer = setTimeout(() => ctrl.abort(), IS_STATIC_DEMO ? 1800 : 20000);
     try {
       const resp = await fetch(url, {
         method: "POST",
@@ -1248,12 +1263,47 @@
       return null;
     } catch (_) {
       clearTimeout(timer);
-      if (IS_STATIC_DEMO) localBridgeRetryAfter = Date.now() + 12000;
+      if (IS_STATIC_DEMO) localBridgeRetryAfter = Date.now() + 30000;
       return null;
     }
   }
 
-  async function speakInBrowser(text, base64Audio, expression, audioMime = "audio/mpeg") {
+  async function synthesizePiperInBrowser(voiceId, text) {
+    const vid = String(voiceId || DEFAULT_VOICE_ID).trim();
+    if (!vid.startsWith("piper:")) return null;
+    const modelId = vid.slice(vid.indexOf(":") + 1).trim();
+    if (!window.JarvisPiperBrowser || !window.JarvisPiperBrowser.isSupportedModel(modelId)) return null;
+    const rPct = $("voiceRateRange") ? parseInt($("voiceRateRange").value, 10) || 0 : 0;
+    const speedMult = Math.max(0.65, Math.min(1.5, 1.0 + rPct / 100));
+    const pill = $("voiceActivePill");
+    const prevPillText = pill ? pill.textContent : "";
+    try {
+      const wavBlob = await window.JarvisPiperBrowser.synthesizeWavBlob(
+        modelId,
+        text,
+        speedMult,
+        (prog) => {
+          if (prog && prog.pct > 0 && prog.pct < 100) {
+            const shortV = (modelId.split("-")[1] || "voice").toUpperCase();
+            if (pill) pill.textContent = `⏳ Loading ${shortV} ${prog.pct}%`;
+            if ($("stateLabel") && avatar.state === "speaking") {
+              $("stateLabel").textContent = `LOADING ${shortV} ${prog.pct}%`;
+            }
+          }
+        }
+      );
+      if ($("stateLabel") && avatar.state === "speaking") $("stateLabel").textContent = "SPEAKING";
+      if (pill && prevPillText) updateVoiceHeaderPills();
+      return wavBlob;
+    } catch (err) {
+      if (pill && prevPillText) updateVoiceHeaderPills();
+      voiceDebug.lastError = `piper-wasm: ${String(err)}`;
+      console.warn("In-browser Piper WASM synthesis failed:", err);
+      return null;
+    }
+  }
+
+  async function speakInBrowser(text, base64Audio, expression, audioMime = "audio/mpeg", prebuiltBlob = null, explicitVoiceId = null) {
     if (!avatar.speakEnabled || !text) return;
     stopBrowserAudio();
     avatar.pausedForSpeech = true;
@@ -1263,6 +1313,9 @@
     stopRecognitionOnly();
     if (expression) setExpression(expression, 10000);
     setState("speaking");
+
+    const activeId = (explicitVoiceId || voiceStudio.activeVoice || DEFAULT_VOICE_ID).trim();
+    voiceDebug.activeVoice = activeId;
 
     const onDone = () => {
       avatar.ttsAnalyser = null;
@@ -1277,20 +1330,70 @@
       if (avatar.handsFree) startRecognition({ continuous: true });
     };
 
-    // If caller didn't pre-attach audio (e.g. GitHub Pages, reminders, or alerts), synthesize in the active selected voice first!
-    let finalB64 = base64Audio;
-    let finalMime = audioMime || "audio/mpeg";
-    if (!finalB64) {
-      const liveSynth = await synthesizeViaBackend(text);
-      if (liveSynth && liveSynth.audio_base64) {
-        finalB64 = liveSynth.audio_base64;
-        finalMime = liveSynth.mime || "audio/mpeg";
+    let audioBlob = prebuiltBlob || null;
+    let finalMime = audioMime || (audioBlob ? audioBlob.type : "audio/mpeg");
+    let sourceLabel = prebuiltBlob ? "piper-wasm" : (base64Audio ? "backend-ws" : "");
+
+    if (!audioBlob && base64Audio) {
+      try {
+        audioBlob = base64ToAudioBlob(base64Audio, finalMime);
+      } catch (err) {
+        voiceDebug.lastError = `base64-decode: ${String(err)}`;
       }
     }
 
-    if (finalB64) {
+    // If caller didn't pre-attach audio (GitHub Pages replies, reminders, alerts), synthesize STRICTLY in the active selected voice!
+    if (!audioBlob) {
+      const meta = voiceStudio.voices.find((v) => v.id === activeId);
+      if (meta && meta._browserVoice) {
+        voiceDebug.lastVoiceId = activeId;
+        voiceDebug.lastSource = "browser-explicit";
+        voiceDebug.lastMime = "speech-synthesis";
+        voiceDebug.lastBlobSize = 0;
+        voiceDebug.playCount++;
+        speakFallbackSynth(text, onDone, meta._browserVoice);
+        return;
+      }
+
+      // 1. Try backend/local server first (localhost always, GitHub Pages if local server is running)
+      const liveSynth = await synthesizeViaBackend(text, activeId);
+      if (liveSynth && liveSynth.audio_base64) {
+        finalMime = liveSynth.mime || "audio/mpeg";
+        audioBlob = base64ToAudioBlob(liveSynth.audio_base64, finalMime);
+        sourceLabel = IS_STATIC_DEMO ? "local-bridge" : "backend-api";
+      }
+
+      // 2. Native in-browser Piper WebAssembly (100% client-side Pratham/Rohan/Priyamvada on GitHub Pages — zero backend needed!)
+      if (!audioBlob && activeId.startsWith("piper:")) {
+        const wasmBlob = await synthesizePiperInBrowser(activeId, text);
+        if (wasmBlob && wasmBlob.size > 44) {
+          audioBlob = wasmBlob;
+          finalMime = "audio/wav";
+          sourceLabel = "piper-wasm";
+        }
+      }
+
+      // 3. If user picked a server-only voice on GitHub Pages with no local server, fall back to neural Pratham WASM before browser TTS
+      if (!audioBlob && IS_STATIC_DEMO && !activeId.startsWith("piper:")) {
+        const defaultWasmBlob = await synthesizePiperInBrowser(DEFAULT_VOICE_ID, text);
+        if (defaultWasmBlob && defaultWasmBlob.size > 44) {
+          audioBlob = defaultWasmBlob;
+          finalMime = "audio/wav";
+          sourceLabel = "piper-wasm-default";
+        }
+      }
+    }
+
+    if (audioBlob && audioBlob.size > 44) {
+      voiceDebug.lastVoiceId = activeId;
+      voiceDebug.lastSource = sourceLabel || "audio-blob";
+      voiceDebug.lastMime = finalMime;
+      voiceDebug.lastBlobSize = audioBlob.size;
+      voiceDebug.lastError = null;
+      voiceDebug.playCount++;
+
       try {
-        const blobUrl = base64ToAudioBlobUrl(finalB64, finalMime);
+        const blobUrl = URL.createObjectURL(audioBlob);
         avatar.activeAudioBlobUrl = blobUrl;
         const audio = new Audio(blobUrl);
         avatar.activeAudioEl = audio;
@@ -1308,7 +1411,6 @@
           avatar.ttsAnalyser = analyser;
           avatar.timeBuf = new Uint8Array(analyser.fftSize);
         } catch (_) {
-          // Still play the real selected-voice audio directly even if Web Audio analyser couldn't attach
           avatar.ttsAnalyser = null;
         }
         audio.onended = onDone;
@@ -1316,20 +1418,30 @@
         await audio.play();
         return;
       } catch (err) {
+        voiceDebug.lastError = `audio-play: ${String(err)}`;
         console.warn("Selected-voice audio playback failed:", err);
-        // Retry once with a plain unrouted Audio element so we NEVER silently swap to robotic browser voice!
+        // Retry once with a plain unrouted Audio element so we NEVER silently swap to browser TTS!
         try {
-          const fallbackUrl = base64ToAudioBlobUrl(finalB64, finalMime);
-          avatar.activeAudioBlobUrl = fallbackUrl;
-          const plainAudio = new Audio(fallbackUrl);
+          const retryUrl = URL.createObjectURL(audioBlob);
+          if (avatar.activeAudioBlobUrl) {
+            try { URL.revokeObjectURL(avatar.activeAudioBlobUrl); } catch (_) { }
+          }
+          avatar.activeAudioBlobUrl = retryUrl;
+          const plainAudio = new Audio(retryUrl);
           avatar.activeAudioEl = plainAudio;
           plainAudio.onended = onDone;
           plainAudio.onerror = onDone;
           await plainAudio.play();
           return;
-        } catch (_) { }
+        } catch (err2) {
+          voiceDebug.lastError = `plain-audio-play: ${String(err2)}`;
+        }
       }
     }
+
+    voiceDebug.lastVoiceId = activeId;
+    voiceDebug.lastSource = "browser-fallback";
+    voiceDebug.fallbackCount++;
     speakFallbackSynth(text, onDone);
   }
 
@@ -2582,7 +2694,13 @@
     const pill = $("voiceActivePill");
     if (!pill) return;
     const found = voiceStudio.voices.find((v) => v.id === voiceStudio.activeVoice);
-    pill.textContent = found ? `${found.flag} ${found.name}` : voiceStudio.activeVoice;
+    if (found) {
+      pill.textContent = `${found.flag} ${found.name}`;
+    } else if (voiceStudio.activeVoice === DEFAULT_VOICE_ID) {
+      pill.textContent = "🇮🇳 Pratham (Piper)";
+    } else {
+      pill.textContent = voiceStudio.activeVoice;
+    }
   }
 
   function escapeHtml(s) {
@@ -2744,18 +2862,21 @@
     }
     if (IS_STATIC_DEMO) {
       // If user has their local J.A.R.V.I.S. server running on this PC, load all 353 live voices directly!
+      let bridgeAvailable = false;
       try {
         const ctrl = new AbortController();
-        const t = setTimeout(() => ctrl.abort(), 1400);
+        const t = setTimeout(() => ctrl.abort(), 1200);
         const liveRes = await fetch(`${LOCAL_TTS_ORIGIN}/api/voices`, { signal: ctrl.signal });
         clearTimeout(t);
         if (liveRes.ok) {
           const data = await liveRes.json();
           if (Array.isArray(data.voices) && data.voices.length) {
+            bridgeAvailable = true;
             voiceStudio.voices = data.voices;
-            voiceStudio.activeVoice = data.active_voice || "piper:hi_IN-pratham-medium";
+            voiceStudio.activeVoice = data.active_voice || DEFAULT_VOICE_ID;
+            voiceDebug.activeVoice = voiceStudio.activeVoice;
             try {
-              localStorage.setItem("jarvis_static_voice_uri_v35", voiceStudio.activeVoice);
+              localStorage.setItem(STATIC_VOICE_KEY, voiceStudio.activeVoice);
             } catch (_) { }
             localBridgeRetryAfter = 0;
             syncStudioSliders();
@@ -2764,7 +2885,9 @@
             return;
           }
         }
-      } catch (_) { }
+      } catch (_) {
+        localBridgeRetryAfter = Date.now() + 30000;
+      }
 
       let bundled = [];
       try {
@@ -2778,14 +2901,17 @@
         ...browserList.filter((v) => !seenIds.has(v.id)),
       ];
       try {
-        const saved = localStorage.getItem("jarvis_static_voice_uri_v35");
-        if (saved) voiceStudio.activeVoice = saved;
-        else if (bundled.length) voiceStudio.activeVoice = bundled[0].id;
-        else {
-          const def = pickIndianMaleBrowserVoice(false);
-          if (def) voiceStudio.activeVoice = def.voiceURI || def.name;
+        const saved = localStorage.getItem(STATIC_VOICE_KEY);
+        if (saved && voiceStudio.voices.some((v) => v.id === saved)) {
+          voiceStudio.activeVoice = saved;
+        } else {
+          voiceStudio.activeVoice = DEFAULT_VOICE_ID;
+          localStorage.setItem(STATIC_VOICE_KEY, DEFAULT_VOICE_ID);
         }
-      } catch (_) { }
+      } catch (_) {
+        voiceStudio.activeVoice = DEFAULT_VOICE_ID;
+      }
+      voiceDebug.activeVoice = voiceStudio.activeVoice;
       if (!voiceStudio.voices.some((v) => v.accent === "Indian")) {
         voiceStudio.filter = "all";
         document.querySelectorAll(".voice-filter-pill").forEach((p) => p.classList.toggle("active", p.dataset.filter === "all"));
@@ -2793,6 +2919,14 @@
       syncStudioSliders();
       updateVoiceHeaderPills();
       renderVoiceStudio();
+
+      // Pre-warm Pratham (or selected Piper voice) silently in Browser Cache API so replies play immediately!
+      if (!bridgeAvailable && voiceStudio.activeVoice.startsWith("piper:") && window.JarvisPiperBrowser) {
+        const mId = voiceStudio.activeVoice.slice(voiceStudio.activeVoice.indexOf(":") + 1).trim();
+        if (window.JarvisPiperBrowser.isSupportedModel(mId)) {
+          window.JarvisPiperBrowser.warmup(mId).catch(() => { });
+        }
+      }
       return;
     }
 
@@ -2828,27 +2962,8 @@
     const customLine = $("voiceSampleInput") ? $("voiceSampleInput").value.trim() : "";
 
     if (IS_STATIC_DEMO && !(meta && meta._browserVoice)) {
-      // Try live local J.A.R.V.I.S. server bridge first so custom text & all 353 voices play live even on GitHub Pages!
       const liveText = customLine || (meta && meta.sample) || `Hey there! I'm ${meta ? meta.name : voiceId}.`;
-      voiceStudio.loadingId = voiceId;
-      renderVoiceStudio();
-      const liveRes = await synthesizeViaBackend(liveText, voiceId);
-      voiceStudio.loadingId = null;
-      if (liveRes && liveRes.audio_base64) {
-        voiceStudio.playingId = voiceId;
-        renderVoiceStudio();
-        $("liveJarvis").textContent = `🎧 ${meta ? `${meta.flag} ${meta.name}` : voiceId}: "${liveRes.text || liveText}"`;
-        await speakInBrowser(liveRes.text || liveText, liveRes.audio_base64, "smiling", liveRes.mime || "audio/mpeg");
-        if (avatar.activeAudioEl) {
-          const prevEnded = avatar.activeAudioEl.onended;
-          avatar.activeAudioEl.onended = () => {
-            voiceStudio.playingId = null;
-            renderVoiceStudio();
-            if (prevEnded) prevEnded();
-          };
-        }
-        return;
-      }
+      // Instant bundled MP3 audition when no custom sentence was typed
       if (meta && meta.sample_url && !customLine) {
         voiceStudio.playingId = voiceId;
         renderVoiceStudio();
@@ -2857,6 +2972,37 @@
           voiceStudio.playingId = null;
           renderVoiceStudio();
         });
+        return;
+      }
+      // Custom sentence (or non-bundled Piper voice): try local server bridge, then native in-browser Piper WASM!
+      voiceStudio.loadingId = voiceId;
+      renderVoiceStudio();
+      const liveRes = await synthesizeViaBackend(liveText, voiceId);
+      let wasmBlob = null;
+      if (!(liveRes && liveRes.audio_base64) && voiceId.startsWith("piper:")) {
+        wasmBlob = await synthesizePiperInBrowser(voiceId, liveText);
+      }
+      voiceStudio.loadingId = null;
+      if ((liveRes && liveRes.audio_base64) || wasmBlob) {
+        voiceStudio.playingId = voiceId;
+        renderVoiceStudio();
+        $("liveJarvis").textContent = `🎧 ${meta ? `${meta.flag} ${meta.name}` : voiceId}: "${(liveRes && liveRes.text) || liveText}"`;
+        await speakInBrowser(
+          (liveRes && liveRes.text) || liveText,
+          liveRes ? liveRes.audio_base64 : null,
+          "smiling",
+          (liveRes && liveRes.mime) || "audio/wav",
+          wasmBlob,
+          voiceId
+        );
+        if (avatar.activeAudioEl) {
+          const prevEnded = avatar.activeAudioEl.onended;
+          avatar.activeAudioEl.onended = () => {
+            voiceStudio.playingId = null;
+            renderVoiceStudio();
+            if (prevEnded) prevEnded();
+          };
+        }
         return;
       }
     }
@@ -2930,9 +3076,10 @@
 
     if (IS_STATIC_DEMO || (meta && meta._browserVoice)) {
       voiceStudio.activeVoice = voiceId;
+      voiceDebug.activeVoice = voiceId;
       try {
         localStorage.setItem("jarvis_static_voice_uri", voiceId);
-        localStorage.setItem("jarvis_static_voice_uri_v35", voiceId);
+        localStorage.setItem(STATIC_VOICE_KEY, voiceId);
       } catch (_) { }
       updateVoiceHeaderPills();
       renderVoiceStudio();
@@ -2940,7 +3087,7 @@
       if (IS_STATIC_DEMO && !(meta && meta._browserVoice)) {
         try {
           const ctrl = new AbortController();
-          const t = setTimeout(() => ctrl.abort(), 3500);
+          const t = setTimeout(() => ctrl.abort(), 2000);
           const liveSel = await fetch(`${LOCAL_TTS_ORIGIN}/api/voices/select`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -2959,20 +3106,25 @@
               localBridgeRetryAfter = 0;
               $("liveJarvis").textContent = data.text || `Selected ${data.name || voiceId}!`;
               if (avatar.speakEnabled && data.audio_base64) {
-                await speakInBrowser(data.text, data.audio_base64, "happy", data.mime || "audio/mpeg");
+                await speakInBrowser(data.text, data.audio_base64, "happy", data.mime || "audio/mpeg", null, voiceId);
               }
               return;
             }
           }
         } catch (_) { }
       }
+      const isPiperWasm = voiceId.startsWith("piper:");
       const isNeuralSample = Boolean(meta && meta.sample_url && !meta._browserVoice);
-      const confirmMsg = isNeuralSample
-        ? `Selected ${meta.flag} ${meta.name} (${meta.engine})! Preview playing — run locally (python main.py) for full live ${meta.name} replies.`
-        : `Selected ${meta ? meta.name : voiceId} as your favourite voice!`;
+      const confirmMsg = isPiperWasm
+        ? `बहुत बढ़िया! अब मैं ${meta ? meta.name : "Pratham"} की आवाज़ में बात करूँगा।`
+        : isNeuralSample
+          ? `Selected ${meta.flag} ${meta.name} (${meta.engine})!`
+          : `Selected ${meta ? meta.name : voiceId} as your favourite voice!`;
       $("liveJarvis").textContent = confirmMsg;
       if (avatar.speakEnabled) {
-        if (isNeuralSample) {
+        if (isPiperWasm) {
+          await speakInBrowser(confirmMsg, null, "happy", "audio/wav", null, voiceId);
+        } else if (isNeuralSample) {
           await playUrlWithLipSync(`${meta.sample_url}?v=${ASSET_VER}`, confirmMsg, "happy");
         } else {
           setExpression("happy", 6000);

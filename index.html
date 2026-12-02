@@ -1,11 +1,13 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>J.A.R.V.I.S. — Interactive 360° Living Voice Avatar</title>
-  <link rel="stylesheet" href="./styles.css?v=41" />
+  <link rel="stylesheet" href="./styles.css?v=42" />
 </head>
+
 <body data-ui-mode="face" data-jarvis-state="idle">
   <!-- Cinematic Out-of-Focus Dark Futuristic Command-Lab Backdrop (z-index: 0) -->
   <div class="lab-backdrop" id="labBackdrop" aria-hidden="true">
@@ -25,7 +27,8 @@
     <button class="mode-pill" data-mode="halo">Spatial Halo</button>
     <button class="mode-pill" data-mode="pill">Floating Pill</button>
     <span class="mode-sep" aria-hidden="true"></span>
-    <button class="mode-pill lab-toggle active" id="btnLabBgToggle" type="button" title="Toggle Out-of-Focus Command-Lab Background">🏛 Lab</button>
+    <button class="mode-pill lab-toggle active" id="btnLabBgToggle" type="button"
+      title="Toggle Out-of-Focus Command-Lab Background">🏛 Lab</button>
   </div>
 
   <!-- Subtle Top-Right AI Brain Status & Live LLM Setup Trigger -->
@@ -61,7 +64,8 @@
         <div class="llm-group" id="groupGemini">
           <label class="llm-field">
             <span>Gemini API Key <em id="badgeGemini"></em></span>
-            <input type="password" id="inputGeminiKey" placeholder="AIza... (saved locally to .env)" autocomplete="off" />
+            <input type="password" id="inputGeminiKey" placeholder="AIza... (saved locally to .env)"
+              autocomplete="off" />
           </label>
           <label class="llm-field">
             <span>Gemini Model</span>
@@ -72,7 +76,8 @@
         <div class="llm-group hidden" id="groupOpenai">
           <label class="llm-field">
             <span>OpenAI API Key <em id="badgeOpenai"></em></span>
-            <input type="password" id="inputOpenaiKey" placeholder="sk-... (saved locally to .env)" autocomplete="off" />
+            <input type="password" id="inputOpenaiKey" placeholder="sk-... (saved locally to .env)"
+              autocomplete="off" />
           </label>
           <label class="llm-field">
             <span>OpenAI Model</span>
@@ -175,13 +180,15 @@
       <span id="exprLabel">NEUTRAL</span>
       <span class="state-sep">•</span>
       <span id="stateLabel">STANDBY</span>
-      <button class="angle-chip hidden" id="btnResetAngle" title="Click or double-click portrait to face front">⟲ 0°</button>
+      <button class="angle-chip hidden" id="btnResetAngle" title="Click or double-click portrait to face front">⟲
+        0°</button>
       <span class="tool-badge hidden" id="toolBadge"></span>
     </div>
 
     <!-- Live Real-Time Subtitles -->
     <div class="live-you" id="liveYou"></div>
-    <div class="live-jarvis" id="liveJarvis">Hey there! Say "Hey Jarvis", click 💬 Chat to type, or drag to rotate 360°.</div>
+    <div class="live-jarvis" id="liveJarvis">Hey there! Say "Hey Jarvis", click 💬 Chat to type, or drag to rotate 360°.
+    </div>
 
     <!-- Safety Confirmation Bar (Only for dangerous system commands) -->
     <div class="confirm-bar hidden" id="confirmBar">
@@ -207,7 +214,8 @@
       <button class="pill-btn" id="btnVoicesToggle" title="Browse, Play &amp; Select Your Favourite Voice">
         🎧 Voices
       </button>
-      <button class="pill-btn" id="btnLangToggle" title="Switch Mic Recognition between Hinglish (EN-IN) and Hindi (HI-IN)">
+      <button class="pill-btn" id="btnLangToggle"
+        title="Switch Mic Recognition between Hinglish (EN-IN) and Hindi (HI-IN)">
         🌐 EN-IN
       </button>
       <button class="pill-btn danger" id="btnStop" title="Stop Speaking (Esc)">
@@ -251,12 +259,8 @@
     <div class="chat-messages" id="chatMessages"></div>
     <div class="chat-typing hidden" id="chatTyping">J.A.R.V.I.S. is thinking...</div>
     <form class="chat-form" id="chatForm">
-      <input
-        type="text"
-        id="chatInput"
-        placeholder="Type a message (e.g. 'Hey Jarvis', 'Open YouTube')..."
-        autocomplete="off"
-      />
+      <input type="text" id="chatInput" placeholder="Type a message (e.g. 'Hey Jarvis', 'Open YouTube')..."
+        autocomplete="off" />
       <button type="submit" class="chat-send-btn" title="Send message">➤</button>
     </form>
   </aside>
@@ -276,13 +280,8 @@
     </div>
 
     <div class="voice-controls">
-      <input
-        type="text"
-        class="voice-sample-input"
-        id="voiceSearchInput"
-        placeholder="🔍 Search voices (Prabhat, Pratham, Rohan, Omega, Arjun, Salman, Ravi...)"
-        autocomplete="off"
-      />
+      <input type="text" class="voice-sample-input" id="voiceSearchInput"
+        placeholder="🔍 Search voices (Prabhat, Pratham, Rohan, Omega, Arjun, Salman, Ravi...)" autocomplete="off" />
 
       <div class="voice-filters" id="voiceFilters">
         <button class="voice-filter-pill active" id="indiaFilterPill" data-filter="Indian">🇮🇳 India</button>
@@ -305,19 +304,16 @@
         </label>
       </div>
 
-      <input
-        type="text"
-        class="voice-sample-input"
-        id="voiceSampleInput"
-        placeholder="Optional custom sentence to test (English or हिंदी)..."
-        autocomplete="off"
-      />
+      <input type="text" class="voice-sample-input" id="voiceSampleInput"
+        placeholder="Optional custom sentence to test (English or हिंदी)..." autocomplete="off" />
     </div>
 
     <div class="voice-list" id="voiceList"></div>
   </aside>
 
+  <script src="./piper_browser.js?v=42"></script>
   <script>window.JARVIS_STATIC_MODE = true;</script>
-  <script src="./app.js?v=41"></script>
+  <script src="./app.js?v=42"></script>
 </body>
+
 </html>
