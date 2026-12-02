@@ -5,7 +5,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>J.A.R.V.I.S. — Interactive 360° Living Voice Avatar</title>
-  <link rel="stylesheet" href="/static/styles.css?v=43" />
+  <link rel="stylesheet" href="/static/styles.css?v=44" />
 </head>
 
 <body data-ui-mode="face" data-jarvis-state="idle">
@@ -225,8 +225,10 @@
       <button class="pill-btn" id="btnChatToggle" title="Open Typing Chat (/ or C)">
         💬 Chat
       </button>
-      <button class="pill-btn" id="btnCameraToggle" title="Live Camera Vision — Let J.A.R.V.I.S. see &amp; interact (K)">
-        📷 Camera
+      <button class="pill-btn cam-toggle-btn" id="btnCameraToggle" aria-pressed="false"
+        title="Toggle Live Camera ON / OFF — Hand &amp; Face Gesture Vision (K)">
+        <span class="cam-toggle-dot" aria-hidden="true"></span>
+        <span id="btnCameraLabel">📷 Camera OFF</span>
       </button>
       <button class="pill-btn" id="btnVisionScreen" title="See &amp; Analyze My Screen (V)">
         👁 Screen
@@ -331,25 +333,33 @@
     <div class="camera-video-wrap">
       <video id="cameraVideo" class="camera-video mirrored" autoplay playsinline muted></video>
       <canvas id="cameraOverlayCanvas" class="camera-overlay"></canvas>
+      <div class="camera-gesture-bar" id="cameraGestureBar">
+        <span class="cam-readout-pill" id="camFaceReadout">😐 Face: Scanning</span>
+        <span class="cam-readout-pill" id="camHandReadout">✋ Hands: Ready</span>
+      </div>
     </div>
     <div class="camera-tags" id="cameraTags">
-      <span class="camera-tag muted">Initializing vision sensors...</span>
+      <span class="camera-tag muted">Initializing hand, face &amp; object vision...</span>
     </div>
     <div class="camera-pip-controls">
       <button class="camera-action-btn primary" id="btnCamDescribe" type="button"
         title="Ask J.A.R.V.I.S. what it sees right now">
-        👁 See &amp; Describe
+        👁 Describe
       </button>
-      <button class="camera-action-btn" id="btnCamWatch" type="button"
-        title="Proactively react when you hold up new objects or step into view">
+      <button class="camera-action-btn active" id="btnCamGestures" type="button" aria-pressed="true"
+        title="React automatically to Wave, Namaste, Thumbs Up, Peace &amp; Facial Expressions">
+        ✋ Gestures ON
+      </button>
+      <button class="camera-action-btn" id="btnCamWatch" type="button" aria-pressed="false"
+        title="Proactively react when you hold up new objects">
         ✨ Watch
       </button>
     </div>
   </section>
 
-  <script src="/static/piper_browser.js?v=43"></script>
-  <script src="/static/camera_vision.js?v=43"></script>
-  <script src="/static/app.js?v=43"></script>
+  <script src="/static/piper_browser.js?v=44"></script>
+  <script src="/static/camera_vision.js?v=44"></script>
+  <script src="/static/app.js?v=44"></script>
 </body>
 
 </html>
