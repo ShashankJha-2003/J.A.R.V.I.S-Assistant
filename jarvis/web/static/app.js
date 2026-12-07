@@ -11,7 +11,7 @@
   const canvas = $("avatarCanvas");
   const ctx = canvas.getContext("2d");
 
-  const ASSET_VER = "46";
+  const ASSET_VER = "47";
   const DEFAULT_VOICE_ID = "piper:hi_IN-pratham-medium";
   const STATIC_VOICE_KEY = "jarvis_static_voice_uri_v42";
   const STATIC_GEMINI_KEY_STORAGE = "jarvis_browser_gemini_key";
@@ -1336,18 +1336,26 @@
   }
   ensureInstantPrathamClips();
 
+  const prathamClipBlobCache = new Map();
+
   async function fetchInstantPrathamClipBlob(text) {
     const map = await ensureInstantPrathamClips();
-    const url = map.get(normalizeClipKey(text));
+    const key = normalizeClipKey(text);
+    const url = map.get(key);
     if (!url) return null;
+    if (prathamClipBlobCache.has(key)) return prathamClipBlobCache.get(key);
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 4500);
+    const timer = setTimeout(() => ctrl.abort(), 8000);
     try {
       const r = await fetch(url, { priority: "high", signal: ctrl.signal });
       clearTimeout(timer);
       if (!r.ok) return null;
       const blob = await r.blob();
-      return blob && blob.size > 1000 ? blob : null;
+      if (blob && blob.size > 1000) {
+        prathamClipBlobCache.set(key, blob);
+        return blob;
+      }
+      return null;
     } catch (_) {
       clearTimeout(timer);
       return null;
@@ -3226,21 +3234,7 @@
     renderCameraTags([], null);
     syncCameraDebug();
 
-    // Warm up MediaPipe Hand+Face Landmarkers AND TF.js COCO-SSD in parallel
-    if (window.JarvisCameraVision) {
-      window.JarvisCameraVision.ensureGestureModels().then(() => {
-        if (cameraState.active) {
-          renderGestureReadouts(cameraState.faceExpression, cameraState.handGesture);
-          renderCameraTags(cameraState.detections, cameraState.metrics);
-          syncCameraDebug();
-        }
-      });
-      window.JarvisCameraVision.ensureModel().then(() => {
-        if (cameraState.active) runCameraDetectionTick();
-      });
-    }
-    scheduleNextCameraTick(180);
-
+    // Start Camera ON audio clip first so the 21MB MediaPipe download doesn't starve the 41KB audio clip!
     if (!silent) {
       await deliverCameraLocalReply(
         "Camera is ON! Wave, show Namaste, or smile — I can read your hand gestures and facial expressions live!",
@@ -3248,6 +3242,21 @@
         "camera"
       );
     }
+
+    // Load MediaPipe Hand+Face Landmarkers immediately after audio begins (lazy-load COCO-SSD on Describe/Watch)
+    if (window.JarvisCameraVision) {
+      setTimeout(() => {
+        if (!cameraState.active) return;
+        window.JarvisCameraVision.ensureGestureModels().then(() => {
+          if (cameraState.active) {
+            renderGestureReadouts(cameraState.faceExpression, cameraState.handGesture);
+            renderCameraTags(cameraState.detections, cameraState.metrics);
+            syncCameraDebug();
+          }
+        });
+      }, silent ? 50 : 650);
+    }
+    scheduleNextCameraTick(220);
     return true;
   }
 
