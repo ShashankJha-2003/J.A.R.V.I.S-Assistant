@@ -125,6 +125,33 @@
 
   function encodePcmToWav(floatSamples, sampleRate) {
     const numSamples = floatSamples.length;
+    // Studio DC removal, loudness leveling, soft-knee analog limiter & clickless fades
+    let mean = 0;
+    for (let i = 0; i < numSamples; i++) mean += floatSamples[i];
+    mean /= Math.max(1, numSamples);
+    let sq = 0;
+    const proc = new Float32Array(numSamples);
+    for (let i = 0; i < numSamples; i++) {
+      const v = floatSamples[i] - mean;
+      proc[i] = v;
+      sq += v * v;
+    }
+    const rms = Math.sqrt(sq / Math.max(1, numSamples));
+    const gain = rms > 1e-4 ? Math.min(2.2, Math.max(0.6, 0.195 / rms)) : 1.0;
+    const tanhNorm = Math.tanh(1.18);
+    let peak = 0;
+    for (let i = 0; i < numSamples; i++) {
+      const v = Math.tanh(proc[i] * gain * 1.18) / tanhNorm;
+      proc[i] = v;
+      const a = Math.abs(v);
+      if (a > peak) peak = a;
+    }
+    const scale = peak > 0.92 ? 0.92 / peak : 1.0;
+    const fi = Math.min(Math.floor(sampleRate * 0.015), Math.floor(numSamples / 4));
+    const fo = Math.min(Math.floor(sampleRate * 0.022), Math.floor(numSamples / 4));
+    for (let i = 0; i < fi; i++) proc[i] *= 0.5 * (1 - Math.cos((Math.PI * i) / fi));
+    for (let i = 0; i < fo; i++) proc[numSamples - 1 - i] *= 0.5 * (1 - Math.cos((Math.PI * i) / fo));
+
     const headerSize = 44;
     const ab = new ArrayBuffer(headerSize + numSamples * 2);
     const v = new DataView(ab);
@@ -146,7 +173,7 @@
     v.setUint32(40, numSamples * 2, true);
     let p = headerSize;
     for (let i = 0; i < numSamples; i++) {
-      const s = Math.max(-1, Math.min(1, floatSamples[i]));
+      const s = Math.max(-1, Math.min(1, proc[i] * scale));
       v.setInt16(p, s < 0 ? Math.round(s * 32768) : Math.round(s * 32767), true);
       p += 2;
     }
@@ -291,9 +318,9 @@
     const espeakVoice = (modelConfig.espeak && modelConfig.espeak.voice) || "hi";
     const sampleRate = (modelConfig.audio && modelConfig.audio.sample_rate) || 22050;
     const inf = modelConfig.inference || {};
-    const noiseScale = Number(inf.noise_scale ?? 0.667);
+    const noiseScale = Math.min(0.60, Number(inf.noise_scale ?? 0.58));
     const baseLenScale = Number(inf.length_scale ?? 1.0);
-    const noiseW = Number(inf.noise_w ?? 0.8);
+    const noiseW = Math.min(0.74, Number(inf.noise_w ?? 0.72));
     const safeSpeed = Math.max(0.65, Math.min(1.5, Number(speedMult) || 1.0));
     const lengthScale = baseLenScale / safeSpeed;
 

@@ -1396,6 +1396,7 @@ body.voice-drawer-open .camera-pip {
   height: 100%;
   object-fit: cover;
   display: block;
+  transition: filter 0.35s ease;
 }
 
 .camera-video.mirrored {
