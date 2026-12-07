@@ -5,7 +5,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>J.A.R.V.I.S. — Interactive 360° Living Voice Avatar</title>
-  <link rel="stylesheet" href="./styles.css?v=47" />
+  <link rel="stylesheet" href="./styles.css?v=48" />
 </head>
 
 <body data-ui-mode="face" data-jarvis-state="idle">
@@ -69,7 +69,12 @@
           </label>
           <label class="llm-field">
             <span>Gemini Model</span>
-            <input type="text" id="inputGeminiModel" value="gemini-2.5-flash" />
+            <input type="text" id="inputGeminiModel" value="gemini-2.5-flash" list="geminiModelOptions" />
+            <datalist id="geminiModelOptions">
+              <option value="gemini-2.5-flash"></option>
+              <option value="gemini-2.5-pro"></option>
+              <option value="gemini-2.0-flash"></option>
+            </datalist>
           </label>
         </div>
 
@@ -140,6 +145,8 @@
           <span class="stack-chip">🧠 4 Sub-Agents</span>
           <span class="stack-chip">🎙 Semantic Turn VAD</span>
           <span class="stack-chip">📷 Live Camera Vision</span>
+          <span class="stack-chip">🔬 OpenCV + Motion HUD</span>
+          <span class="stack-chip">🎛 Studio Voice DSP</span>
           <span class="stack-chip">👁 Screen Vision</span>
           <span class="stack-chip">🔌 MCP JSON-RPC</span>
           <span class="stack-chip">📚 PDF &amp; Code RAG</span>
@@ -359,10 +366,10 @@
     </div>
   </section>
 
-  <script src="./piper_browser.js?v=47"></script>
-  <script src="./camera_vision.js?v=47"></script>
+  <script src="./piper_browser.js?v=48"></script>
+  <script src="./camera_vision.js?v=48"></script>
   <script>window.JARVIS_STATIC_MODE = true;</script>
-  <script src="./app.js?v=47"></script>
+  <script src="./app.js?v=48"></script>
 </body>
 
 </html>

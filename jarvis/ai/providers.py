@@ -70,6 +70,81 @@ class GeminiProvider(BaseLLMProvider):
         self.api_key = api_key
         self.model = model
 
+    def _candidate_models(self) -> list[str]:
+        seen: list[str] = []
+        for m in (self.model, "gemini-2.5-flash", "gemini-2.0-flash"):
+            cm = (m or "").strip()
+            if cm and cm not in seen:
+                seen.append(cm)
+        return seen
+
+    @staticmethod
+    def _build_gen_config(model: str, temperature: float, max_tokens: int, *, deep_reasoning: bool = False) -> dict[str, Any]:
+        cfg: dict[str, Any] = {"temperature": temperature, "maxOutputTokens": max_tokens}
+        # On Gemini 2.5 Flash/Pro, disable hidden chain-of-thought on fast voice turns (~4x lower latency)
+        if "2.5" in (model or ""):
+            cfg["thinkingConfig"] = {"thinkingBudget": 1024 if deep_reasoning else 0}
+        return cfg
+
+    @staticmethod
+    def _extract_parts(data: dict[str, Any]) -> tuple[str, list[ToolCallRequest]]:
+        candidates = data.get("candidates") or []
+        if not candidates:
+            return "", []
+        parts = candidates[0].get("content", {}).get("parts", []) or []
+        text_chunks: list[str] = []
+        tool_calls: list[ToolCallRequest] = []
+        for part in parts:
+            # Never leak internal Gemini 2.5 thought traces into spoken TTS
+            if part.get("thought") is True:
+                continue
+            if part.get("text"):
+                text_chunks.append(str(part["text"]))
+            if "functionCall" in part:
+                fc = part["functionCall"]
+                tool_calls.append(
+                    ToolCallRequest(
+                        id=f"call_{uuid.uuid4().hex[:8]}",
+                        name=fc.get("name", ""),
+                        arguments=fc.get("args") or {},
+                    )
+                )
+        return " ".join(text_chunks).strip(), tool_calls
+
+    async def _post_with_fallback(
+        self,
+        body_builder: Any,
+        *,
+        timeout: float = 35.0,
+    ) -> tuple[dict[str, Any], str]:
+        last_exc: Exception | None = None
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            for model in self._candidate_models():
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+                body = body_builder(model)
+                for attempt in range(2):
+                    try:
+                        resp = await client.post(url, params={"key": self.api_key}, json=body)
+                        # If Google Search grounding tool is unsupported by a specific model, retry once without it
+                        if resp.status_code == 400 and body.get("tools") == [{"google_search": {}}]:
+                            body_no_search = dict(body)
+                            body_no_search.pop("tools", None)
+                            resp = await client.post(url, params={"key": self.api_key}, json=body_no_search)
+                        if resp.status_code in (404, 429, 500, 503):
+                            last_exc = httpx.HTTPStatusError(
+                                f"Gemini HTTP {resp.status_code}", request=resp.request, response=resp
+                            )
+                            if resp.status_code == 404:
+                                break  # try next fallback model immediately
+                            continue
+                        resp.raise_for_status()
+                        return resp.json(), model
+                    except Exception as exc:
+                        last_exc = exc
+        if last_exc is not None:
+            raise last_exc
+        return {}, self.model
+
     async def chat(
         self,
         messages: list[dict[str, Any]],
@@ -78,15 +153,13 @@ class GeminiProvider(BaseLLMProvider):
         gemini_declarations: list[dict[str, Any]],
         temperature: float = 0.4,
     ) -> LLMResponse:
-        url = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{self.model}:generateContent"
-        )
         contents: list[dict[str, Any]] = []
+        last_user_text = ""
         for msg in messages:
             role = msg["role"]
             if role == "user":
-                contents.append({"role": "user", "parts": [{"text": msg.get("content", "")}]})
+                last_user_text = str(msg.get("content", ""))
+                contents.append({"role": "user", "parts": [{"text": last_user_text}]})
             elif role == "assistant":
                 parts: list[dict[str, Any]] = []
                 if msg.get("content"):
@@ -110,44 +183,35 @@ class GeminiProvider(BaseLLMProvider):
                     }
                 )
 
-        body: dict[str, Any] = {
-            "systemInstruction": {"parts": [{"text": system_prompt}]},
-            "contents": contents,
-            "generationConfig": {"temperature": temperature, "maxOutputTokens": 700},
-        }
-        if gemini_declarations:
-            body["tools"] = [{"functionDeclarations": gemini_declarations}]
+        low_q = last_user_text.lower()
+        wants_live_search = not gemini_declarations and any(
+            k in low_q
+            for k in (
+                "latest", "today", "news", "current", "price", "score", "weather", "who won",
+                "2025", "2026", "release", "update", "stock", "match", "president", "ceo",
+            )
+        )
+        deep_q = any(k in low_q for k in ("debug", "architecture", "algorithm", "proof", "optimize", "compare", "step by step"))
 
-        async with httpx.AsyncClient(timeout=35.0) as client:
-            resp = await client.post(url, params={"key": self.api_key}, json=body)
-            resp.raise_for_status()
-            data = resp.json()
+        def _build(model: str) -> dict[str, Any]:
+            body: dict[str, Any] = {
+                "systemInstruction": {"parts": [{"text": system_prompt}]},
+                "contents": contents,
+                "generationConfig": self._build_gen_config(model, temperature, 750, deep_reasoning=deep_q),
+            }
+            if gemini_declarations:
+                body["tools"] = [{"functionDeclarations": gemini_declarations}]
+            elif wants_live_search:
+                body["tools"] = [{"google_search": {}}]
+            return body
 
-        candidates = data.get("candidates") or []
-        if not candidates:
-            return LLMResponse(text="", provider=self.name, model=self.model, raw=data)
-
-        parts = candidates[0].get("content", {}).get("parts", [])
-        text_chunks: list[str] = []
-        tool_calls: list[ToolCallRequest] = []
-        for part in parts:
-            if "text" in part and part["text"]:
-                text_chunks.append(part["text"])
-            if "functionCall" in part:
-                fc = part["functionCall"]
-                tool_calls.append(
-                    ToolCallRequest(
-                        id=f"call_{uuid.uuid4().hex[:8]}",
-                        name=fc.get("name", ""),
-                        arguments=fc.get("args") or {},
-                    )
-                )
-
+        data, used_model = await self._post_with_fallback(_build, timeout=35.0)
+        text, tool_calls = self._extract_parts(data)
         return LLMResponse(
-            text=" ".join(text_chunks).strip(),
+            text=text,
             tool_calls=tool_calls,
             provider=self.name,
-            model=self.model,
+            model=used_model,
             raw=data,
         )
 
@@ -156,29 +220,38 @@ class GeminiProvider(BaseLLMProvider):
         prompt: str,
         image_b64: str,
         mime_type: str = "image/jpeg",
-        system_prompt: str = "Analyze this screen or camera frame concisely for voice playback.",
+        system_prompt: str = (
+            "You are J.A.R.V.I.S., a sharp, warm AI assistant seeing live through the user's camera or screen. "
+            "Be concise, natural, and direct for spoken voice playback (1-2 crisp sentences)."
+        ),
+        history: list[dict[str, Any]] | None = None,
     ) -> LLMResponse:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
-        body = {
-            "systemInstruction": {"parts": [{"text": system_prompt}]},
-            "contents": [
-                {
-                    "role": "user",
-                    "parts": [
-                        {"text": prompt},
-                        {"inlineData": {"mimeType": mime_type, "data": image_b64}},
-                    ],
-                }
-            ],
-            "generationConfig": {"temperature": 0.3, "maxOutputTokens": 500},
-        }
-        async with httpx.AsyncClient(timeout=35.0) as client:
-            resp = await client.post(url, params={"key": self.api_key}, json=body)
-            resp.raise_for_status()
-            data = resp.json()
-        parts = (data.get("candidates") or [{}])[0].get("content", {}).get("parts", [])
-        text = " ".join(p.get("text", "") for p in parts if p.get("text")).strip()
-        return LLMResponse(text=text, provider=self.name, model=self.model, raw=data)
+        contents: list[dict[str, Any]] = []
+        for h in (history or [])[-4:]:
+            role = "model" if h.get("role") == "assistant" else "user"
+            txt = str(h.get("content") or "").strip()
+            if txt:
+                contents.append({"role": role, "parts": [{"text": txt}]})
+        contents.append(
+            {
+                "role": "user",
+                "parts": [
+                    {"text": prompt},
+                    {"inlineData": {"mimeType": mime_type, "data": image_b64}},
+                ],
+            }
+        )
+
+        def _build(model: str) -> dict[str, Any]:
+            return {
+                "systemInstruction": {"parts": [{"text": system_prompt}]},
+                "contents": contents,
+                "generationConfig": self._build_gen_config(model, 0.35, 420, deep_reasoning=False),
+            }
+
+        data, used_model = await self._post_with_fallback(_build, timeout=35.0)
+        text, _ = self._extract_parts(data)
+        return LLMResponse(text=text, provider=self.name, model=used_model, raw=data)
 
 
 class OpenAICompatibleProvider(BaseLLMProvider):

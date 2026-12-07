@@ -158,9 +158,22 @@ def create_app(engine: JarvisEngine | None = None, start_background_tasks: bool 
 
         unsub = jarvis_engine.event_bus.subscribe(None, _forward_event)
         await jarvis_engine.start(start_background_tasks=start_background_tasks)
+        warmup_task: asyncio.Task | None = None
+        if start_background_tasks and jarvis_engine.tts is not None:
+            active_v = str(jarvis_engine.config.edge_tts_voice or "").strip()
+            if active_v.startswith("piper:"):
+                async def _warm_piper() -> None:
+                    try:
+                        await asyncio.sleep(0.4)
+                        await jarvis_engine.tts.synthesize_audio_bytes("Ready.", voice_override=active_v)
+                    except Exception:
+                        pass
+                warmup_task = asyncio.create_task(_warm_piper())
         try:
             yield
         finally:
+            if warmup_task is not None and not warmup_task.done():
+                warmup_task.cancel()
             unsub()
             await jarvis_engine.stop()
 
@@ -366,26 +379,59 @@ def create_app(engine: JarvisEngine | None = None, start_background_tasks: bool 
         alerts = await jarvis_engine.proactive.check_once()
         return {"ok": True, "alerts": alerts}
 
+    @app.get("/api/vision/opencv/status")
+    async def get_opencv_status() -> dict[str, Any]:
+        from jarvis.skills.vision import opencv_status
+
+        return {"ok": True, "opencv": opencv_status()}
+
+    @app.post("/api/vision/opencv/capture")
+    async def capture_opencv_camera_frame() -> dict[str, Any]:
+        from jarvis.skills.vision import capture_webcam_jpeg, opencv_status
+
+        cap = await asyncio.to_thread(capture_webcam_jpeg, jarvis_engine.config.captures_dir)
+        if cap is None:
+            return {"ok": False, "error": "No native OpenCV webcam accessible.", "opencv": opencv_status()}
+        snap_path, b64 = cap
+        return {
+            "ok": True,
+            "path": str(snap_path),
+            "image_base64": f"data:image/jpeg;base64,{b64}",
+            "opencv": opencv_status(),
+        }
+
     @app.post("/api/vision/analyze")
     async def analyze_browser_vision_frame(req: VisionFrameRequest) -> dict[str, Any]:
         import time as _time
-        from jarvis.ai.providers import FreeOpenAIProvider, OllamaProvider, resolve_llm_provider
+        from jarvis.ai.providers import FreeOpenAIProvider, GeminiProvider, OllamaProvider, resolve_llm_provider
         from jarvis.ai.supervisor import detect_language_style
+        from jarvis.skills.vision import enhance_frame_opencv
 
         is_camera = (req.source or "camera").strip().lower() != "screen"
         skill_name = "analyze_camera" if is_camera else "analyze_screen"
         prefix = "vision_cam" if is_camera else "vision_screen"
 
         raw_b64 = req.image_base64.split(",", 1)[-1].strip()
+        cv_info: dict[str, Any] = {"opencv_active": False, "enhanced": False, "face_count": 0, "smile_detected": False}
         snap_path = jarvis_engine.config.captures_dir / f"{prefix}_{_time.strftime('%Y%m%d_%H%M%S')}.jpg"
         try:
+            raw_bytes = base64.b64decode(raw_b64)
+            enhanced_bytes, cv_info = await asyncio.to_thread(
+                enhance_frame_opencv, raw_bytes, enhance_low_light=is_camera
+            )
+            if enhanced_bytes and enhanced_bytes != raw_bytes:
+                raw_b64 = base64.b64encode(enhanced_bytes).decode("ascii")
             jarvis_engine.config.captures_dir.mkdir(parents=True, exist_ok=True)
-            snap_path.write_bytes(base64.b64decode(raw_b64))
+            snap_path.write_bytes(enhanced_bytes or raw_bytes)
         except Exception:
             pass
 
         detected = [str(o).strip() for o in (req.detected_objects or []) if str(o).strip()][:12]
+        if cv_info.get("face_count", 0) > 0 and not any(o.lower() == "person" for o in detected):
+            detected.insert(0, "person")
         scene_summary = (req.scene_summary or "").strip()
+        if cv_info.get("smile_detected") and "smiling" not in scene_summary.lower():
+            scene_summary = f"{scene_summary}; OpenCV smile detected".strip("; ")
         lang_hint = (req.language or "").strip().lower()
         detected_lang = detect_language_style(req.question)
         if lang_hint not in ("hindi", "hinglish", "english"):
@@ -423,16 +469,25 @@ def create_app(engine: JarvisEngine | None = None, start_background_tasks: bool 
             if detected or scene_summary:
                 sensor_ctx = f"\nLive sensor hints: objects={', '.join(detected) or 'none'}; {scene_summary}"
             vision_prompt = (
-                f"You are J.A.R.V.I.S. looking live through the user's {'webcam camera' if is_camera else 'screen'}.\n"
+                f"You are J.A.R.V.I.S. looking live through the user's {'OpenCV-enhanced webcam camera' if is_camera else 'screen'}.\n"
                 f"User asks: {req.question}{sensor_ctx}\n"
                 f"{lang_rule} Speak directly to the user ('you' / 'aap') without robotic filler."
             )
             try:
-                resp = await provider.chat_with_image(
-                    prompt=vision_prompt,
-                    image_b64=raw_b64,
-                    mime_type=req.mime_type,
-                )
+                if isinstance(provider, GeminiProvider):
+                    recent_hist = jarvis_engine.db.get_recent_messages(jarvis_engine.default_session_id, limit=4)
+                    resp = await provider.chat_with_image(
+                        prompt=vision_prompt,
+                        image_b64=raw_b64,
+                        mime_type=req.mime_type,
+                        history=recent_hist,
+                    )
+                else:
+                    resp = await provider.chat_with_image(
+                        prompt=vision_prompt,
+                        image_b64=raw_b64,
+                        mime_type=req.mime_type,
+                    )
                 reply = (resp.text or "").strip()
                 if reply:
                     prov_label, mod_label = resp.provider, resp.model
@@ -553,6 +608,7 @@ def create_app(engine: JarvisEngine | None = None, start_background_tasks: bool 
             "model": mod_label,
             "source": "camera" if is_camera else "screen",
             "detected_objects": detected,
+            "opencv": cv_info,
             "expression": expr,
             "audio_base64": audio_b64,
         }
@@ -647,7 +703,7 @@ def create_app(engine: JarvisEngine | None = None, start_background_tasks: bool 
     async def websocket_hud(ws: WebSocket) -> None:
         await ws_manager.connect(ws)
         try:
-            hello_payload = {**jarvis_engine.get_status(), "ui_version": 47}
+            hello_payload = {**jarvis_engine.get_status(), "ui_version": 48}
             await ws.send_text(json.dumps({"type": "hello", "payload": hello_payload}, ensure_ascii=False, default=str))
             while True:
                 msg = await ws.receive_json()

@@ -558,3 +558,90 @@ def test_camera_permissions_policy_and_live_camera_vision_endpoint(tmp_path: Pat
         assert vis_hi["ok"] is True
         assert "cup" in vis_hi["reply"].lower()
         assert "dikh" in vis_hi["reply"].lower() or "camera" in vis_hi["reply"].lower()
+
+        # Native OpenCV vision status endpoint
+        cv_st = client.get("/api/vision/opencv/status")
+        assert cv_st.status_code == 200
+        cv_data = cv_st.json()
+        assert cv_data["ok"] is True
+        assert cv_data["opencv"]["available"] is True
+
+
+def test_studio_voice_mastering_opencv_enhancement_and_gemini_upgrades() -> None:
+    import io
+    import wave
+
+    import numpy as np
+    from PIL import Image
+
+    from jarvis.ai.providers import GeminiProvider
+    from jarvis.skills.vision import enhance_frame_opencv, opencv_status
+    from jarvis.voice.tts import master_voice_wav_bytes
+
+    # 1. Studio broadcast vocal mastering (ceiling <= 0.93, non-silent rich RMS, valid RIFF WAV)
+    sr = 22050
+    t = np.arange(sr, dtype=np.float32) / float(sr)
+    raw_sig = 0.25 * np.sin(2.0 * np.pi * 220.0 * t) + 0.12 * np.sin(2.0 * np.pi * 3000.0 * t)
+    pcm16 = (np.clip(raw_sig, -1.0, 1.0) * 32767.0).astype("<i2")
+    raw_buf = io.BytesIO()
+    with wave.open(raw_buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(pcm16.tobytes())
+
+    mastered = master_voice_wav_bytes(raw_buf.getvalue())
+    assert mastered[:4] == b"RIFF"
+    with wave.open(io.BytesIO(mastered), "rb") as wf:
+        out_samples = np.frombuffer(wf.readframes(wf.getnframes()), dtype="<i2").astype(np.float32) / 32768.0
+    out_peak = float(np.max(np.abs(out_samples)))
+    out_rms = float(np.sqrt(np.mean(out_samples * out_samples)))
+    assert 0.35 <= out_peak <= 0.93
+    assert out_rms >= 0.12
+
+    # 2. OpenCV runtime status + CLAHE + gamma low-light enhancement on a dim JPEG frame
+    st = opencv_status()
+    assert st["available"] is True
+    assert st["clahe"] is True
+    assert st["video_capture"] is True
+    assert st["face_detector_yn"] is True or st["face_cascade"] is True
+
+    dark_img = Image.new("RGB", (320, 240), (35, 38, 44))
+    jbuf = io.BytesIO()
+    dark_img.save(jbuf, format="JPEG", quality=80)
+    enh_bytes, info = enhance_frame_opencv(jbuf.getvalue(), enhance_low_light=True)
+    assert info["opencv_active"] is True
+    assert info["enhanced"] is True
+    assert info["enhanced_brightness"] > info["brightness"]
+    assert info["focus_quality"] in {"sharp", "clear", "soft"}
+    assert info["resolution"] == "320x240"
+    assert enh_bytes[:2] == b"\xff\xd8"
+
+    # 3. Gemini 2.5 thinkingConfig latency budget + strict thought-trace stripping + fallback models
+    gem = GeminiProvider(api_key="test-key", model="gemini-2.5-pro")
+    cands = gem._candidate_models()
+    assert cands[0] == "gemini-2.5-pro" and "gemini-2.5-flash" in cands and "gemini-2.0-flash" in cands
+
+    fast_cfg = gem._build_gen_config("gemini-2.5-flash", 0.4, 300, deep_reasoning=False)
+    assert fast_cfg["thinkingConfig"]["thinkingBudget"] == 0
+    deep_cfg = gem._build_gen_config("gemini-2.5-flash", 0.4, 300, deep_reasoning=True)
+    assert deep_cfg["thinkingConfig"]["thinkingBudget"] == 1024
+
+    sample_resp = {
+        "candidates": [
+            {
+                "content": {
+                    "parts": [
+                        {"thought": True, "text": "Internal chain of thought that must NEVER be spoken."},
+                        {"text": "All systems are green and ready!"},
+                        {"functionCall": {"name": "get_weather", "args": {"city": "Jabalpur"}}},
+                    ]
+                }
+            }
+        ]
+    }
+    vis_text, vis_calls = gem._extract_parts(sample_resp)
+    assert vis_text == "All systems are green and ready!"
+    assert "Internal chain of thought" not in vis_text
+    assert len(vis_calls) == 1 and vis_calls[0].name == "get_weather"
+

@@ -599,14 +599,85 @@
     }
   }
 
+  // 60 FPS Holographic Motion-Graphics State (spring-damped hands, fingertip comet trails, face halo, radial bursts)
+  const motionHud = {
+    smoothHands: [],
+    fingertipTrails: [], // [{ x, y, t, color }]
+    smoothFace: null,    // { cx, cy, r, alpha }
+    bursts: [],          // [{ x, y, startMs, color, label }]
+    scanStartMs: 0,
+    scanning: false,
+    fpsFrames: 0,
+    fpsWindowStart: performance.now(),
+    liveFps: 60,
+  };
+
+  const FACE_AURA_COLORS = {
+    smiling: { rgb: "52, 211, 153", hex: "#34d399" },
+    laughing: { rgb: "251, 191, 36", hex: "#fbbf24" },
+    serious: { rgb: "167, 139, 250", hex: "#a78bfa" },
+    sad: { rgb: "96, 165, 250", hex: "#60a5fa" },
+    surprised: { rgb: "232, 121, 249", hex: "#e879f9" },
+    neutral: { rgb: "34, 211, 238", hex: "#22d3ee" },
+  };
+
+  function setHudScanning(active) {
+    motionHud.scanning = Boolean(active);
+    if (active) motionHud.scanStartMs = performance.now();
+  }
+
+  function triggerGestureBurst(gesture, normX = 0.5, normY = 0.5, label = "") {
+    const colorMap = {
+      namaste: "251, 191, 36",
+      wave: "34, 211, 238",
+      thumbs_up: "52, 211, 153",
+      peace: "167, 139, 250",
+      smiling: "52, 211, 153",
+      laughing: "251, 191, 36",
+      serious: "148, 163, 184",
+      sad: "96, 165, 250",
+      surprised: "232, 121, 249",
+    };
+    motionHud.bursts.push({
+      x: normX,
+      y: normY,
+      startMs: performance.now(),
+      color: colorMap[gesture] || "34, 211, 238",
+      label: label || "",
+    });
+    if (motionHud.bursts.length > 5) motionHud.bursts.shift();
+  }
+
+  function computeAdaptiveVideoFilter(metrics) {
+    if (!metrics) return "contrast(1.04) saturate(1.06)";
+    const b = Number(metrics.brightness ?? 115);
+    if (b < 52) return "brightness(1.36) contrast(1.16) saturate(1.08)";
+    if (b < 88) return "brightness(1.18) contrast(1.10) saturate(1.06)";
+    if (b > 205) return "brightness(0.92) contrast(1.06) saturate(1.04)";
+    return "brightness(1.03) contrast(1.05) saturate(1.06)";
+  }
+
   function drawDetections(overlayCanvas, detections, videoW, videoH, mirrored = true, extra = null) {
     if (!overlayCanvas) return;
-    const rect = overlayCanvas.getBoundingClientRect();
-    const dw = Math.max(1, Math.round(rect.width || overlayCanvas.width || 240));
-    const dh = Math.max(1, Math.round(rect.height || overlayCanvas.height || 160));
-    if (overlayCanvas.width !== dw || overlayCanvas.height !== dh) {
-      overlayCanvas.width = dw;
-      overlayCanvas.height = dh;
+    const now = performance.now();
+    motionHud.fpsFrames += 1;
+    if (now - motionHud.fpsWindowStart >= 1000) {
+      motionHud.liveFps = Math.min(60, Math.round((motionHud.fpsFrames * 1000) / Math.max(1, now - motionHud.fpsWindowStart)));
+      motionHud.fpsFrames = 0;
+      motionHud.fpsWindowStart = now;
+    }
+
+    let dw = overlayCanvas.width;
+    let dh = overlayCanvas.height;
+    if (dw <= 2 || dh <= 2 || motionHud.fpsFrames % 30 === 0) {
+      const cw = Math.max(1, Math.round(overlayCanvas.clientWidth || dw || 240));
+      const ch = Math.max(1, Math.round(overlayCanvas.clientHeight || dh || 160));
+      if (cw !== dw || ch !== dh) {
+        dw = cw;
+        dh = ch;
+        overlayCanvas.width = dw;
+        overlayCanvas.height = dh;
+      }
     }
     const ctx = overlayCanvas.getContext("2d");
     ctx.clearRect(0, 0, dw, dh);
@@ -627,19 +698,36 @@
     };
 
     ctx.save();
-    ctx.font = '600 10px "JetBrains Mono", ui-monospace, monospace';
+    ctx.font = '600 9.5px "JetBrains Mono", ui-monospace, monospace';
     ctx.textBaseline = "top";
 
-    // 1. COCO-SSD object brackets
+    // 0. Subtle Animated Holographic Viewport Reticle Corners + Telemetry Micro-HUD
+    const pad = 7;
+    const ret = 14;
+    const pulse = 0.55 + 0.35 * Math.sin(now * 0.004);
+    ctx.strokeStyle = `rgba(34, 211, 238, ${(0.35 + pulse * 0.35).toFixed(2)})`;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(pad, pad + ret); ctx.lineTo(pad, pad); ctx.lineTo(pad + ret, pad);
+    ctx.moveTo(dw - pad - ret, pad); ctx.lineTo(dw - pad, pad); ctx.lineTo(dw - pad, pad + ret);
+    ctx.moveTo(pad, dh - pad - ret); ctx.lineTo(pad, dh - pad); ctx.lineTo(pad + ret, dh - pad);
+    ctx.moveTo(dw - pad - ret, dh - pad); ctx.lineTo(dw - pad, dh - pad); ctx.lineTo(dw - pad, dh - pad - ret);
+    ctx.stroke();
+
+    // Subtle top-left optical telemetry tag inside viewport
+    ctx.fillStyle = "rgba(6, 12, 22, 0.56)";
+    ctx.fillRect(pad + 4, pad + 3, 98, 13);
+    ctx.fillStyle = "rgba(165, 243, 252, 0.85)";
+    ctx.fillText(`HUD ${motionHud.liveFps}FPS • CV`, pad + 8, pad + 5);
+
+    // 1. COCO-SSD object brackets with subtle animated scan corner highlight
     for (const det of (detections || []).slice(0, 6)) {
       const [bx, by, bw, bh] = det.bbox || [0, 0, 0, 0];
       let x = offX + bx * scale;
       const y = offY + by * scale;
       const w = bw * scale;
       const h = bh * scale;
-      if (mirrored) {
-        x = dw - (x + w);
-      }
+      if (mirrored) x = dw - (x + w);
       const cx = Math.max(2, Math.min(dw - 4, x));
       const cy = Math.max(2, Math.min(dh - 4, y));
       const cw = Math.max(12, Math.min(dw - cx - 2, w));
@@ -647,49 +735,88 @@
       const corner = Math.max(8, Math.min(18, Math.min(cw, ch) * 0.25));
 
       const isPerson = det.label === "person";
-      const stroke = isPerson ? "rgba(52, 211, 153, 0.82)" : "rgba(34, 211, 238, 0.88)";
+      const stroke = isPerson ? "rgba(52, 211, 153, 0.85)" : "rgba(34, 211, 238, 0.90)";
 
       ctx.strokeStyle = stroke;
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.moveTo(cx, cy + corner);
-      ctx.lineTo(cx, cy);
-      ctx.lineTo(cx + corner, cy);
-      ctx.moveTo(cx + cw - corner, cy);
-      ctx.lineTo(cx + cw, cy);
-      ctx.lineTo(cx + cw, cy + corner);
-      ctx.moveTo(cx + cw, cy + ch - corner);
-      ctx.lineTo(cx + cw, cy + ch);
-      ctx.lineTo(cx + cw - corner, cy + ch);
-      ctx.moveTo(cx + corner, cy + ch);
-      ctx.lineTo(cx, cy + ch);
-      ctx.lineTo(cx, cy + ch - corner);
+      ctx.moveTo(cx, cy + corner); ctx.lineTo(cx, cy); ctx.lineTo(cx + corner, cy);
+      ctx.moveTo(cx + cw - corner, cy); ctx.lineTo(cx + cw, cy); ctx.lineTo(cx + cw, cy + corner);
+      ctx.moveTo(cx + cw, cy + ch - corner); ctx.lineTo(cx + cw, cy + ch); ctx.lineTo(cx + cw - corner, cy + ch);
+      ctx.moveTo(cx + corner, cy + ch); ctx.lineTo(cx, cy + ch); ctx.lineTo(cx, cy + ch - corner);
       ctx.stroke();
 
       const tag = `${det.label} ${Math.round((det.score || 0) * 100)}%`;
       const tw = ctx.measureText(tag).width + 10;
       const ty = cy > 18 ? cy - 16 : cy + 3;
-      ctx.fillStyle = "rgba(7, 13, 24, 0.76)";
+      ctx.fillStyle = "rgba(7, 13, 24, 0.78)";
       ctx.fillRect(cx, ty, tw, 15);
       ctx.fillStyle = isPerson ? "#a7f3d0" : "#bae6fd";
       ctx.fillText(tag, cx + 5, ty + 2);
     }
 
-    // 2. MediaPipe Hand Skeleton (21 landmarks per hand)
-    const hands = (extra && Array.isArray(extra.hands)) ? extra.hands : [];
+    // 2. Spring-Interpolated MediaPipe Hand Skeleton + Glowing Fingertip Motion Comet Trails
+    const rawHands = (extra && Array.isArray(extra.hands)) ? extra.hands : [];
     const activeGesture = extra && extra.handGesture ? extra.handGesture.gesture : null;
-    if (hands.length) {
+    if (rawHands.length) {
+      const alpha = 0.38;
+      if (motionHud.smoothHands.length !== rawHands.length) {
+        motionHud.smoothHands = rawHands.map((lm) => lm.map((p) => ({ x: p.x, y: p.y })));
+      } else {
+        for (let hIdx = 0; hIdx < rawHands.length; hIdx++) {
+          const src = rawHands[hIdx];
+          const dst = motionHud.smoothHands[hIdx];
+          if (!src || !dst || src.length < 21) continue;
+          for (let i = 0; i < 21; i++) {
+            dst[i].x += (src[i].x - dst[i].x) * alpha;
+            dst[i].y += (src[i].y - dst[i].y) * alpha;
+          }
+        }
+      }
+
+      const trailRgb = activeGesture === "namaste" ? "251, 191, 36" : activeGesture ? "52, 211, 153" : "56, 189, 248";
+      for (const lm of motionHud.smoothHands) {
+        if (!lm || lm.length < 21) continue;
+        // Record moving index & middle fingertip trails for silky wave motion graphics
+        for (const tipIdx of [8, 12]) {
+          const [tx, ty] = mapNorm(lm[tipIdx]);
+          motionHud.fingertipTrails.push({ x: tx, y: ty, t: now, color: trailRgb });
+        }
+      }
+    } else {
+      motionHud.smoothHands = [];
+    }
+
+    // Render decaying glowing fingertip trails (last 420ms)
+    const trailCutoff = now - 420;
+    while (motionHud.fingertipTrails.length && motionHud.fingertipTrails[0].t < trailCutoff) {
+      motionHud.fingertipTrails.shift();
+    }
+    for (const pt of motionHud.fingertipTrails) {
+      const age = (now - pt.t) / 420;
+      const a = Math.max(0, (1 - age) * 0.55);
+      const r = Math.max(1.2, (1 - age) * 4.5);
+      ctx.fillStyle = `rgba(${pt.color}, ${a.toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (motionHud.smoothHands.length) {
       const lineColor =
         activeGesture === "namaste"
-          ? "rgba(251, 191, 36, 0.90)"
+          ? "rgba(251, 191, 36, 0.92)"
           : activeGesture
-            ? "rgba(52, 211, 153, 0.90)"
-            : "rgba(56, 189, 248, 0.80)";
+            ? "rgba(52, 211, 153, 0.92)"
+            : "rgba(56, 189, 248, 0.85)";
       const dotColor = activeGesture === "namaste" ? "#fde68a" : "#67e8f9";
 
+      ctx.save();
+      ctx.shadowColor = activeGesture === "namaste" ? "rgba(251, 191, 36, 0.55)" : "rgba(34, 211, 238, 0.45)";
+      ctx.shadowBlur = 7;
       ctx.strokeStyle = lineColor;
-      ctx.lineWidth = 1.6;
-      for (const lm of hands) {
+      ctx.lineWidth = 1.75;
+      for (const lm of motionHud.smoothHands) {
         if (!lm || lm.length < 21) continue;
         ctx.beginPath();
         for (const [a, b] of HAND_CONNECTIONS) {
@@ -703,27 +830,133 @@
         ctx.fillStyle = dotColor;
         for (let i = 0; i < 21; i++) {
           const [px, py] = mapNorm(lm[i]);
-          const r = i === 4 || i === 8 || i === 12 || i === 16 || i === 20 ? 2.8 : 1.7;
+          const isTip = i === 4 || i === 8 || i === 12 || i === 16 || i === 20;
           ctx.beginPath();
-          ctx.arc(px, py, r, 0, Math.PI * 2);
+          ctx.arc(px, py, isTip ? 3.1 : 1.7, 0, Math.PI * 2);
           ctx.fill();
+          if (isTip) {
+            ctx.strokeStyle = lineColor;
+            ctx.lineWidth = 1.0;
+            ctx.beginPath();
+            ctx.arc(px, py, 5.2 + pulse * 1.6, 0, Math.PI * 2);
+            ctx.stroke();
+          }
         }
       }
+      ctx.restore();
     }
 
-    // 3. Subtle Futuristic Face Telemetry Anchor Dots (eyes, brows, mouth corners)
+    // 3. Dynamic Rotating Orbital Face Tracking Halo + Emotion Aura Ring
     const faceLm = extra && extra.faceLandmarks;
+    const faceExprKey = (extra && extra.faceExpression && extra.faceExpression.expression) || "neutral";
+    const aura = FACE_AURA_COLORS[faceExprKey] || FACE_AURA_COLORS.neutral;
+
     if (Array.isArray(faceLm) && faceLm.length >= 400) {
-      const keyPts = [10, 152, 234, 454, 61, 291, 13, 14, 70, 300, 33, 263];
-      ctx.fillStyle = "rgba(103, 232, 249, 0.65)";
+      const top = mapNorm(faceLm[10]);
+      const chin = mapNorm(faceLm[152]);
+      const left = mapNorm(faceLm[234]);
+      const right = mapNorm(faceLm[454]);
+      const tcx = (left[0] + right[0]) * 0.5;
+      const tcy = (top[1] + chin[1]) * 0.5;
+      const tr = Math.max(24, Math.hypot(right[0] - left[0], chin[1] - top[1]) * 0.44);
+
+      if (!motionHud.smoothFace) {
+        motionHud.smoothFace = { cx: tcx, cy: tcy, r: tr, alpha: 0.9 };
+      } else {
+        motionHud.smoothFace.cx += (tcx - motionHud.smoothFace.cx) * 0.25;
+        motionHud.smoothFace.cy += (tcy - motionHud.smoothFace.cy) * 0.25;
+        motionHud.smoothFace.r += (tr - motionHud.smoothFace.r) * 0.22;
+        motionHud.smoothFace.alpha = Math.min(1, motionHud.smoothFace.alpha + 0.08);
+      }
+
+      const { cx, cy, r, alpha: fa } = motionHud.smoothFace;
+      const spin = now * 0.0011;
+
+      ctx.save();
+      ctx.strokeStyle = `rgba(${aura.rgb}, ${(0.58 * fa).toFixed(2)})`;
+      ctx.lineWidth = 1.4;
+      for (let seg = 0; seg < 3; seg++) {
+        const a0 = spin + (seg * Math.PI * 2) / 3;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, a0, a0 + 1.25);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = `rgba(${aura.rgb}, ${(0.28 * fa).toFixed(2)})`;
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r + 5, -spin * 1.4, -spin * 1.4 + 2.1);
+      ctx.stroke();
+
+      // Subtle glowing anchor dots on eyes, brows & mouth corners
+      const keyPts = [61, 291, 13, 14, 70, 300, 33, 263];
+      ctx.fillStyle = `rgba(${aura.rgb}, ${(0.72 * fa).toFixed(2)})`;
       for (const idx of keyPts) {
         const pt = faceLm[idx];
         if (!pt) continue;
         const [px, py] = mapNorm(pt);
         ctx.beginPath();
-        ctx.arc(px, py, 1.8, 0, Math.PI * 2);
+        ctx.arc(px, py, 1.7, 0, Math.PI * 2);
         ctx.fill();
       }
+      ctx.restore();
+    } else if (motionHud.smoothFace) {
+      motionHud.smoothFace.alpha -= 0.07;
+      if (motionHud.smoothFace.alpha <= 0.02) motionHud.smoothFace = null;
+    }
+
+    // 4. Radial Holographic Gesture Pulse Bursts (Namaste golden halo, Wave cyan pulse, etc.)
+    const keptBursts = [];
+    for (const b of motionHud.bursts) {
+      const prog = (now - b.startMs) / 1150;
+      if (prog >= 1) continue;
+      keptBursts.push(b);
+      const bx = (mirrored ? 1 - b.x : b.x) * dw;
+      const by = b.y * dh;
+      const ease = 1 - Math.pow(1 - prog, 3);
+      const r1 = 14 + ease * Math.min(dw, dh) * 0.44;
+      const r2 = 6 + ease * Math.min(dw, dh) * 0.28;
+      const alpha = Math.max(0, 1 - prog);
+
+      ctx.save();
+      ctx.strokeStyle = `rgba(${b.color}, ${(alpha * 0.85).toFixed(2)})`;
+      ctx.lineWidth = 2.2 * (1 - prog * 0.5);
+      ctx.beginPath();
+      ctx.arc(bx, by, r1, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = `rgba(${b.color}, ${(alpha * 0.55).toFixed(2)})`;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(bx, by, r2, 0, Math.PI * 2);
+      ctx.stroke();
+
+      if (b.label) {
+        ctx.fillStyle = `rgba(${b.color}, ${(alpha * 0.95).toFixed(2)})`;
+        ctx.font = '700 11px "JetBrains Mono", ui-monospace, monospace';
+        const tw = ctx.measureText(b.label).width;
+        ctx.fillText(b.label, Math.max(8, Math.min(dw - tw - 8, bx - tw * 0.5)), Math.max(20, by - r2 - 14));
+      }
+      ctx.restore();
+    }
+    motionHud.bursts = keptBursts;
+
+    // 5. Cinematic Scanning Laser Beam during Gemini / Describe visual analysis
+    if (motionHud.scanning) {
+      const cycle = ((now - motionHud.scanStartMs) % 1400) / 1400;
+      const tri = cycle < 0.5 ? cycle * 2 : (1 - cycle) * 2;
+      const sy = 10 + tri * (dh - 20);
+      const grad = ctx.createLinearGradient(0, sy - 18, 0, sy + 18);
+      grad.addColorStop(0, "rgba(34, 211, 238, 0)");
+      grad.addColorStop(0.5, "rgba(34, 211, 238, 0.42)");
+      grad.addColorStop(1, "rgba(34, 211, 238, 0)");
+      ctx.fillStyle = grad;
+      ctx.fillRect(4, sy - 18, dw - 8, 36);
+      ctx.strokeStyle = "rgba(103, 232, 249, 0.92)";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(8, sy);
+      ctx.lineTo(dw - 8, sy);
+      ctx.stroke();
     }
 
     ctx.restore();
@@ -923,10 +1156,52 @@
     return `Your live camera feed is active with ${m.lighting} ${m.overallTone} lighting. Step in view or hold up an object and ask me what I see!`;
   }
 
-  async function askGeminiVision(apiKey, model, question, jpegB64, source = "camera") {
+  function extractGeminiText(data) {
+    const parts = (((data && data.candidates) || [])[0] || {}).content?.parts || [];
+    return parts
+      .filter((p) => p && p.thought !== true && p.text)
+      .map((p) => String(p.text))
+      .join(" ")
+      .trim();
+  }
+
+  async function callGeminiWithFallback(apiKey, preferredModel, payloadBuilder) {
+    const cleanKey = String(apiKey || "").trim();
+    if (!cleanKey) return null;
+    const candidates = Array.from(
+      new Set([String(preferredModel || "gemini-2.5-flash").trim(), "gemini-2.5-flash", "gemini-2.0-flash"].filter(Boolean))
+    );
+    for (const mod of candidates) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(mod)}:generateContent?key=${encodeURIComponent(cleanKey)}`;
+      const payload = payloadBuilder(mod);
+      try {
+        let res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (res.status === 400 && payload.tools) {
+          const fallbackPayload = { ...payload };
+          delete fallbackPayload.tools;
+          res = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(fallbackPayload),
+          });
+        }
+        if (res.ok) {
+          const data = await res.json();
+          const txt = extractGeminiText(data);
+          if (txt) return { text: txt, model: mod };
+        }
+      } catch (_) { }
+    }
+    return null;
+  }
+
+  async function askGeminiVision(apiKey, model, question, jpegB64, source = "camera", opts = {}) {
     const cleanKey = String(apiKey || "").trim();
     if (!cleanKey || !jpegB64) return null;
-    const mod = String(model || "gemini-2.5-flash").trim();
     const lang = detectLangStyle(question);
     const langRule =
       lang === "hindi"
@@ -936,42 +1211,112 @@
           : "Reply naturally in clear English in 1-2 short conversational sentences.";
 
     const rawB64 = jpegB64.includes(",") ? jpegB64.split(",", 2)[1] : jpegB64;
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(mod)}:generateContent?key=${encodeURIComponent(cleanKey)}`;
-    const payload = {
-      contents: [
-        {
-          role: "user",
+    const hints = opts && opts.sensorHints ? `\nLive camera sensor telemetry: ${opts.sensorHints}` : "";
+    const hist = Array.isArray(opts && opts.history) ? opts.history.slice(-4) : [];
+    const contents = hist
+      .filter((m) => m && m.content)
+      .map((m) => ({
+        role: m.role === "assistant" ? "model" : "user",
+        parts: [{ text: String(m.content) }],
+      }));
+    contents.push({
+      role: "user",
+      parts: [
+        { text: `User asks while looking through ${source === "screen" ? "screen" : "live camera"}: ${question}${hints}` },
+        { inlineData: { mimeType: "image/jpeg", data: rawB64 } },
+      ],
+    });
+
+    const res = await callGeminiWithFallback(cleanKey, model, (mod) => {
+      const genCfg = { temperature: 0.4, maxOutputTokens: 280 };
+      if (mod.includes("2.5")) genCfg.thinkingConfig = { thinkingBudget: 0 };
+      return {
+        systemInstruction: {
           parts: [
             {
               text:
-                `You are J.A.R.V.I.S., looking live through the user's ${source === "screen" ? "screen" : "camera"}. ` +
-                `User asks: ${question}\n${langRule} Speak directly and warmly without robotic filler.`,
-            },
-            {
-              inline_data: {
-                mime_type: "image/jpeg",
-                data: rawB64,
-              },
+                `You are J.A.R.V.I.S., a sharp, warm personal AI seeing live through the user's ${source === "screen" ? "screen" : "camera"}. ` +
+                `${langRule} Speak directly to the user without robotic filler.`,
             },
           ],
         },
-      ],
-      generationConfig: { temperature: 0.45, maxOutputTokens: 240 },
-    };
-
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+        contents,
+        generationConfig: genCfg,
+      };
     });
-    if (!res.ok) return null;
-    const data = await res.json();
-    const parts = (((data.candidates || [])[0] || {}).content || {}).parts || [];
-    const text = parts
-      .map((p) => (p && p.text ? p.text : ""))
-      .join(" ")
-      .trim();
-    return text || null;
+    return res ? res.text : null;
+  }
+
+  async function askGeminiChat(apiKey, model, history, opts = {}) {
+    const cleanKey = String(apiKey || "").trim();
+    if (!cleanKey) return null;
+    const hist = Array.isArray(history) ? history.slice(-10) : [];
+    const lastUser = [...hist].reverse().find((m) => m && m.role === "user");
+    const lastText = String((lastUser && lastUser.content) || "");
+    const lang = detectLangStyle(lastText);
+    const langRule =
+      lang === "hindi"
+        ? "Reply naturally in Devanagari Hindi in 1-2 concise conversational sentences."
+        : lang === "hinglish"
+          ? "Reply naturally in friendly Hinglish in 1-2 concise conversational sentences."
+          : "Reply naturally in crisp, warm English in 1-2 concise conversational sentences.";
+
+    const contents = hist
+      .filter((m) => m && m.content)
+      .map((m) => ({
+        role: m.role === "assistant" ? "model" : "user",
+        parts: [{ text: String(m.content) }],
+      }));
+    if (!contents.length) return null;
+
+    // If Camera is ON, seamlessly attach live visual frame so Gemini stays truly multimodal!
+    if (opts && opts.imageB64) {
+      const rawB64 = opts.imageB64.includes(",") ? opts.imageB64.split(",", 2)[1] : opts.imageB64;
+      const lastEntry = contents[contents.length - 1];
+      if (lastEntry && lastEntry.role === "user") {
+        if (opts.sensorHints) {
+          lastEntry.parts[0].text += `\n[Live camera view attached — ${opts.sensorHints}]`;
+        }
+        lastEntry.parts.push({ inlineData: { mimeType: "image/jpeg", data: rawB64 } });
+      }
+    }
+
+    const wantsSearch =
+      opts.useSearch !== false &&
+      /\b(?:latest|today|news|current|price|score|weather|who won|2025|2026|release|update|stock|match|ceo|president)\b/i.test(lastText);
+
+    const res = await callGeminiWithFallback(cleanKey, model, (mod) => {
+      const genCfg = { temperature: 0.55, maxOutputTokens: 360 };
+      if (mod.includes("2.5")) genCfg.thinkingConfig = { thinkingBudget: 0 };
+      const body = {
+        systemInstruction: {
+          parts: [
+            {
+              text:
+                "You are J.A.R.V.I.S., a brilliant, warm personal AI voice assistant. " +
+                `${langRule} Mirror the user's tone and language. Keep voice answers natural and crisp.`,
+            },
+          ],
+        },
+        contents,
+        generationConfig: genCfg,
+      };
+      if (wantsSearch && !(opts && opts.imageB64)) {
+        body.tools = [{ google_search: {} }];
+      }
+      return body;
+    });
+    return res;
+  }
+
+  async function testGeminiConnection(apiKey, model) {
+    const res = await askGeminiChat(apiKey, model, [{ role: "user", content: "Reply with exactly: Gemini connected!" }], {
+      useSearch: false,
+    });
+    if (res && res.text) {
+      return { ok: true, model: res.model, message: `Connected live to Gemini (${res.model}): "${res.text.slice(0, 80)}"` };
+    }
+    return { ok: false, model: model || "gemini-2.5-flash", message: "Could not reach Gemini — check your API key and try again." };
   }
 
   function classifyCameraIntent(rawText, cameraActive = false) {
@@ -1056,10 +1401,15 @@
     classifyFaceExpression,
     analyzeFrameMetrics,
     drawDetections,
+    setHudScanning,
+    triggerGestureBurst,
+    computeAdaptiveVideoFilter,
     detectLangStyle,
     summarizeScene,
     buildNaturalVisualReply,
     askGeminiVision,
+    askGeminiChat,
+    testGeminiConnection,
     classifyCameraIntent,
   };
 })();

@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import ctypes
+import inspect
 import io
 import logging
 import os
@@ -55,6 +56,104 @@ try:
     import pyttsx3  # type: ignore
 except ImportError:
     pyttsx3 = None
+
+
+def master_voice_wav_bytes(wav_bytes: bytes) -> bytes:
+    """Apply studio broadcast vocal mastering to mono 16-bit PCM WAV bytes (pure NumPy):
+    - DC removal + 70 Hz smooth high-pass rumble cut
+    - Warm chest resonance (+1.8 dB @ 210 Hz) + crisp speech presence (+2.2 dB @ 3.1 kHz) + gentle de-harshness above 7.8 kHz
+    - Adaptive RMS loudness leveling + soft-knee analog limiter (ceiling -0.7 dBFS, zero harsh digital clipping)
+    - 15 ms raised-cosine fade-in / 22 ms fade-out for zero clicks/pops
+    """
+    if not wav_bytes or wav_bytes[:4] != b"RIFF":
+        return wav_bytes
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            ch = wf.getnchannels()
+            sw = wf.getsampwidth()
+            sr = wf.getframerate()
+            nf = wf.getnframes()
+            raw = wf.readframes(nf)
+        if ch != 1 or sw != 2 or nf < 64 or sr < 8000:
+            return wav_bytes
+
+        x = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+        x = x - float(np.mean(x))
+
+        # Trim excessive leading/trailing dead silence while preserving natural breath padding
+        abs_x = np.abs(x)
+        active = np.where(abs_x > 0.004)[0]
+        if active.size > 128:
+            pad_pre = int(sr * 0.03)
+            pad_post = int(sr * 0.08)
+            start = max(0, int(active[0]) - pad_pre)
+            end = min(x.size, int(active[-1]) + pad_post)
+            x = x[start:end]
+
+        # Zero-phase FFT Broadcast Vocal EQ
+        n_fft = 1 << (x.size - 1).bit_length()
+        freqs = np.fft.rfftfreq(n_fft, d=1.0 / float(sr))
+        spec = np.fft.rfft(x, n=n_fft)
+
+        # Smooth high-pass (cut below 70 Hz)
+        hp = np.clip((freqs - 45.0) / 40.0, 0.0, 1.0)
+        hp = 0.5 - 0.5 * np.cos(np.pi * hp)
+
+        # Broadcast vocal EQ curve in dB: warm chest (+1.8dB @ 210Hz), clarity (+2.2dB @ 3.1kHz), gentle air/de-ess (-1.6dB > 7.8kHz)
+        eq_db = (
+            1.8 * np.exp(-0.5 * ((freqs - 210.0) / 95.0) ** 2)
+            + 2.2 * np.exp(-0.5 * ((freqs - 3100.0) / 1150.0) ** 2)
+            - 1.6 * np.clip((freqs - 7400.0) / 2200.0, 0.0, 1.0)
+        )
+        eq_gain = hp * (10.0 ** (eq_db / 20.0))
+        y = np.fft.irfft(spec * eq_gain, n=n_fft)[: x.size].astype(np.float32)
+
+        # Adaptive loudness targeting (-14.5 dBFS RMS) + soft-knee analog limiter (ceiling 0.92)
+        rms = float(np.sqrt(np.mean(y * y) + 1e-12))
+        if rms > 1e-4:
+            target_rms = 0.195
+            gain = min(2.4, max(0.55, target_rms / rms))
+            y = y * gain
+        y = np.tanh(y * 1.18) / np.tanh(1.18)
+        peak = float(np.max(np.abs(y))) if y.size else 0.0
+        if peak > 0.92:
+            y = y * (0.92 / peak)
+
+        # Raised-cosine fade-in (15 ms) & fade-out (22 ms)
+        fi = min(int(sr * 0.015), y.size // 4)
+        fo = min(int(sr * 0.022), y.size // 4)
+        if fi > 2:
+            y[:fi] *= 0.5 * (1.0 - np.cos(np.pi * np.linspace(0.0, 1.0, fi, dtype=np.float32)))
+        if fo > 2:
+            y[-fo:] *= 0.5 * (1.0 + np.cos(np.pi * np.linspace(0.0, 1.0, fo, dtype=np.float32)))
+
+        pcm16 = (np.clip(y, -1.0, 1.0) * 32767.0).astype("<i2")
+        out = io.BytesIO()
+        with wave.open(out, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(int(sr))
+            wf.writeframes(pcm16.tobytes())
+        return out.getvalue()
+    except Exception:
+        return wav_bytes
+
+
+def _piper_synthesis_config(speed_mult: float) -> Any:
+    """Create a studio-tuned Piper SynthesisConfig compatible across piper-tts versions."""
+    if SynthesisConfig is None:
+        return None
+    params = inspect.signature(SynthesisConfig).parameters
+    kwargs: dict[str, Any] = {}
+    if "length_scale" in params:
+        kwargs["length_scale"] = round(1.0 / speed_mult, 3)
+    if "noise_scale" in params:
+        kwargs["noise_scale"] = 0.58  # Cleaner, warmer timbre with less metallic buzz
+    if "noise_w_scale" in params:
+        kwargs["noise_w_scale"] = 0.72
+    elif "noise_w" in params:
+        kwargs["noise_w"] = 0.72
+    return SynthesisConfig(**kwargs)
 
 
 # Kokoro-82M Indian-English neural speaker-vector blends: key -> (voice_a, weight_a, voice_b, default_lang)
@@ -771,12 +870,12 @@ class TTSEngine:
             eff_rate = _combine_delta(base_rate, prof.rate, "%", -35, 45)
             pct = int(eff_rate.replace("%", "").replace("+", "") or "0")
             speed_mult = max(0.65, min(1.5, 1.0 + pct / 100.0))
-            syn_cfg = SynthesisConfig(length_scale=round(1.0 / speed_mult, 3)) if SynthesisConfig is not None else None
+            syn_cfg = _piper_synthesis_config(speed_mult)
 
             buf = io.BytesIO()
             with wave.open(buf, "wb") as wf:
                 voice.synthesize_wav(spoken, wf, syn_config=syn_cfg)
-            wav_bytes = buf.getvalue()
+            wav_bytes = master_voice_wav_bytes(buf.getvalue())
             if not wav_bytes:
                 return {"audio_base64": None, "visemes": [], "mime": "audio/wav"}
             return {
@@ -860,7 +959,7 @@ class TTSEngine:
                 wf.setsampwidth(2)
                 wf.setframerate(int(sr))
                 wf.writeframes(pcm16.tobytes())
-            wav_bytes = buf.getvalue()
+            wav_bytes = master_voice_wav_bytes(buf.getvalue())
             if not wav_bytes:
                 return {"audio_base64": None, "visemes": [], "mime": "audio/wav"}
             return {

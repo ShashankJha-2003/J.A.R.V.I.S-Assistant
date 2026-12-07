@@ -11,7 +11,7 @@
   const canvas = $("avatarCanvas");
   const ctx = canvas.getContext("2d");
 
-  const ASSET_VER = "47";
+  const ASSET_VER = "48";
   const DEFAULT_VOICE_ID = "piper:hi_IN-pratham-medium";
   const STATIC_VOICE_KEY = "jarvis_static_voice_uri_v42";
   const STATIC_GEMINI_KEY_STORAGE = "jarvis_browser_gemini_key";
@@ -29,6 +29,7 @@
     outputPeak: 0,
     outputRms: 0,
     audibleConfirmed: false,
+    studioMastered: false,
     playCount: 0,
     fallbackCount: 0,
   });
@@ -1410,19 +1411,52 @@
 
         const src = ac.createBufferSource();
         src.buffer = decoded;
+
+        // Real-Time Studio Broadcast Vocal Mastering Chain (WebAudio DSP):
+        // High-pass sub-rumble filter -> Chest warmth -> Vocal clarity -> Gentle broadcast compressor
+        const hpf = ac.createBiquadFilter();
+        hpf.type = "highpass";
+        hpf.frequency.value = 75;
+        hpf.Q.value = 0.7;
+
+        const warmth = ac.createBiquadFilter();
+        warmth.type = "lowshelf";
+        warmth.frequency.value = 210;
+        warmth.gain.value = 1.8;
+
+        const presence = ac.createBiquadFilter();
+        presence.type = "peaking";
+        presence.frequency.value = 3100;
+        presence.Q.value = 1.1;
+        presence.gain.value = 2.0;
+
+        const comp = ac.createDynamicsCompressor();
+        comp.threshold.value = -18;
+        comp.knee.value = 18;
+        comp.ratio.value = 3.0;
+        comp.attack.value = 0.008;
+        comp.release.value = 0.18;
+
         const gain = ac.createGain();
-        gain.gain.value = 1.0;
+        gain.gain.value = 1.06;
+
         const analyser = ac.createAnalyser();
         analyser.fftSize = 256;
         analyser.smoothingTimeConstant = 0.50;
-        src.connect(gain);
+
+        src.connect(hpf);
+        hpf.connect(warmth);
+        warmth.connect(presence);
+        presence.connect(comp);
+        comp.connect(gain);
         gain.connect(analyser);
         analyser.connect(ac.destination);
 
         avatar.activeBufferSource = src;
         avatar.ttsAnalyser = analyser;
         avatar.timeBuf = new Uint8Array(analyser.fftSize);
-        voiceDebug.playbackEngine = "webaudio-buffer";
+        voiceDebug.playbackEngine = "webaudio-studio-dsp";
+        voiceDebug.studioMastered = true;
         voiceDebug.audibleConfirmed = true;
         voiceDebug.lastError = null;
         if ($("btnUnlockAudio")) $("btnUnlockAudio").classList.add("hidden");
@@ -2012,6 +2046,34 @@
       } catch (_) { }
     }
 
+    // Primary Multimodal Cloud Brain (Google Gemini 2.5 Flash + Search Grounding + Live Camera Frame)
+    const gem = getBrowserGeminiConfig();
+    if (gem.key && window.JarvisCameraVision && window.JarvisCameraVision.askGeminiChat) {
+      try {
+        const vid = $("cameraVideo");
+        const cv = window.JarvisCameraVision;
+        const liveImg = cameraState.active && vid && vid.videoWidth > 0 ? captureVideoFrameJpeg(vid, 640) : null;
+        const sensorHints = liveImg
+          ? cv.summarizeScene(cameraState.detections, cameraState.metrics, {
+              faceExpression: cameraState.faceExpression,
+              handGesture: cameraState.handGesture,
+            })
+          : "";
+        const gemRes = await cv.askGeminiChat(gem.key, gem.model, staticChatHistory, {
+          imageB64: liveImg,
+          sensorHints,
+          useSearch: true,
+        });
+        if (gemRes && gemRes.text) {
+          return deliverStaticReply(
+            gemRes.text,
+            inferInterimExpression(gemRes.text) || "smiling",
+            `gemini/${gemRes.model || gem.model}`
+          );
+        }
+      } catch (_) { }
+    }
+
     // Live Conversational AI Chat (Pollinations anonymous GPT-OSS 20B — mirrors English/Hindi/Hinglish!)
     try {
       const sysPrompt =
@@ -2144,7 +2206,6 @@
           break;
         case "proactive_alert": {
           const alertMsg = payload.message || payload.title || "Proactive system alert.";
-          $("liveJarvis").textContent = alertMsg;
           appendChatMessage("assistant", alertMsg, "proactive");
           showBentoCard({
             icon: payload.icon || "⚡",
@@ -2153,9 +2214,12 @@
             status: payload.kind === "battery_low" || payload.kind === "memory_pressure" ? "blocked" : "ok",
             metrics: [{ label: "TRIGGER", value: String(payload.kind || "EVENT").toUpperCase() }],
           });
-          setExpression(payload.expression || "serious", 5500);
-          if (avatar.speakEnabled && payload.speak) {
-            speakInBrowser(alertMsg, null, payload.expression || "serious");
+          if (avatar.state === "idle" && !isAudioPlaying()) {
+            $("liveJarvis").textContent = alertMsg;
+            setExpression(payload.expression || "serious", 5500);
+            if (avatar.speakEnabled && payload.speak) {
+              speakInBrowser(alertMsg, null, payload.expression || "serious");
+            }
           }
           break;
         }
@@ -2676,10 +2740,14 @@
     gesturesEnabled: true,
     watchEnabled: false,
     detectTimer: null,
+    hudRafId: null,
+    hudFrames: 0,
+    hudFpsStart: 0,
     detecting: false,
     analyzing: false,
     analyzeSeq: 0,
     tickCount: 0,
+    opencvInfo: null,
     detections: [],
     hands: [],
     handGesture: null,
@@ -2711,8 +2779,12 @@
     videoHeight: 0,
     modelStatus: "idle",
     gestureStatus: "idle",
-    gestureDelegate: "GPU",
+    gestureDelegate: "CPU",
     gesturesEnabled: true,
+    motionHudActive: false,
+    hudFps: 0,
+    opencvAvailable: false,
+    opencvVersion: null,
     lastObjects: [],
     lastHandGesture: null,
     lastFaceExpression: null,
@@ -2746,6 +2818,9 @@
     cameraDebug.gestureStatus = window.JarvisCameraVision ? window.JarvisCameraVision.gestureStatus : "unavailable";
     cameraDebug.gestureDelegate = window.JarvisCameraVision ? window.JarvisCameraVision.gestureDelegate : "CPU";
     cameraDebug.gesturesEnabled = cameraState.gesturesEnabled;
+    cameraDebug.motionHudActive = Boolean(cameraState.hudRafId);
+    cameraDebug.opencvAvailable = Boolean(cameraState.opencvInfo && cameraState.opencvInfo.available);
+    cameraDebug.opencvVersion = (cameraState.opencvInfo && cameraState.opencvInfo.version) || null;
     cameraDebug.lastObjects = cameraState.detections.map((d) => d.label);
     cameraDebug.lastHandGesture = cameraState.handGesture ? cameraState.handGesture.gesture : null;
     cameraDebug.lastFaceExpression = cameraState.faceExpression ? cameraState.faceExpression.expression : null;
@@ -2791,15 +2866,18 @@
     if (badge && window.JarvisCameraVision) {
       const objSt = window.JarvisCameraVision.status;
       const gSt = window.JarvisCameraVision.gestureStatus;
-      badge.classList.toggle("ready", gSt === "ready" || objSt === "ready");
+      const hasCv = Boolean(cameraState.opencvInfo && cameraState.opencvInfo.available);
+      badge.classList.toggle("ready", gSt === "ready" || objSt === "ready" || hasCv);
       badge.textContent =
         gSt === "ready"
-          ? "GESTURES READY"
+          ? (hasCv ? "OPENCV + HUD" : "MOTION HUD")
           : objSt === "ready"
-            ? "VISION READY"
+            ? (hasCv ? "OPENCV READY" : "VISION READY")
             : gSt === "loading" || objSt === "loading"
               ? "LOADING AI..."
-              : "LIVE FEED";
+              : hasCv
+                ? "OPENCV LIVE"
+                : "LIVE FEED";
     }
     if (!wrap) return;
     const list = Array.isArray(detections) ? detections : [];
@@ -2950,6 +3028,10 @@
           cameraState.pendingHandHits = 0;
           cameraDebug.lastReaction = `hand:${gKey}`;
           cameraDebug.reactionCount += 1;
+          if (window.JarvisCameraVision && window.JarvisCameraVision.triggerGestureBurst) {
+            const h0 = (cameraState.hands && cameraState.hands[0] && cameraState.hands[0][9]) || { x: 0.5, y: 0.5 };
+            window.JarvisCameraVision.triggerGestureBurst(gKey, h0.x, h0.y, `${handGesture.emoji || ""} ${handGesture.label || gKey}`.trim());
+          }
           triggerNod(copy.nod[0], copy.nod[1]);
           await deliverCameraLocalReply(copy.text, copy.expr, `gesture:${gKey}`, copy.card);
           return true;
@@ -2992,6 +3074,10 @@
             cameraState.lastGlobalReactionAt = nowMs;
             cameraDebug.lastReaction = `face:${fKey}`;
             cameraDebug.reactionCount += 1;
+            if (window.JarvisCameraVision && window.JarvisCameraVision.triggerGestureBurst) {
+              const fpt = (cameraState.faceLandmarks && cameraState.faceLandmarks[1]) || { x: 0.5, y: 0.42 };
+              window.JarvisCameraVision.triggerGestureBurst(fKey, fpt.x, fpt.y, `${faceExpression.emoji || ""} ${faceExpression.label || fKey}`.trim());
+            }
             triggerNod(copy.nod[0], copy.nod[1]);
             await deliverCameraLocalReply(copy.text, copy.expr, `face:${fKey}`, copy.card);
             return true;
@@ -3003,6 +3089,68 @@
   }
 
   window.__JARVIS_CAMERA_TEST_REACT__ = processLiveGestureReactions;
+
+  async function probeOpenCvStatus() {
+    if (IS_STATIC_DEMO) return;
+    try {
+      const r = await fetch("/api/vision/opencv/status");
+      if (r.ok) {
+        const d = await r.json();
+        cameraState.opencvInfo = (d && d.opencv) || null;
+        syncCameraDebug();
+      }
+    } catch (_) { }
+  }
+  probeOpenCvStatus();
+
+  function startCameraHudLoop() {
+    stopCameraHudLoop();
+    cameraState.hudFrames = 0;
+    cameraState.hudFpsStart = performance.now();
+    const renderFrame = (now) => {
+      if (!cameraState.active) {
+        cameraState.hudRafId = null;
+        cameraDebug.motionHudActive = false;
+        return;
+      }
+      cameraState.hudFrames += 1;
+      if (now - cameraState.hudFpsStart >= 1000) {
+        cameraDebug.hudFps = Math.min(60, Math.round((cameraState.hudFrames * 1000) / Math.max(1, now - cameraState.hudFpsStart)));
+        cameraState.hudFrames = 0;
+        cameraState.hudFpsStart = now;
+      }
+      const vid = $("cameraVideo");
+      const overlay = $("cameraOverlayCanvas");
+      const cv = window.JarvisCameraVision;
+      if (cv && overlay && vid && vid.videoWidth > 0) {
+        cv.drawDetections(
+          overlay,
+          cameraState.detections,
+          vid.videoWidth,
+          vid.videoHeight,
+          cameraState.facingMode === "user",
+          {
+            hands: cameraState.hands,
+            faceLandmarks: cameraState.faceLandmarks,
+            handGesture: cameraState.handGesture,
+            faceExpression: cameraState.faceExpression,
+          }
+        );
+      }
+      cameraState.hudRafId = requestAnimationFrame(renderFrame);
+    };
+    cameraState.hudRafId = requestAnimationFrame(renderFrame);
+    cameraDebug.motionHudActive = true;
+  }
+
+  function stopCameraHudLoop() {
+    if (cameraState.hudRafId) {
+      cancelAnimationFrame(cameraState.hudRafId);
+      cameraState.hudRafId = null;
+    }
+    cameraDebug.motionHudActive = false;
+    cameraDebug.hudFps = 0;
+  }
 
   function scheduleNextCameraTick(delayMs = 220) {
     if (cameraState.detectTimer) {
@@ -3058,6 +3206,9 @@
           metrics = cv.analyzeFrameMetrics(vid, cameraState.prevSample);
           cameraState.prevSample = metrics.sample;
           cameraState.metrics = metrics;
+          if (cv.computeAdaptiveVideoFilter) {
+            vid.style.filter = cv.computeAdaptiveVideoFilter(metrics);
+          }
           if (cv.status === "ready" && avatar.state !== "speaking") {
             dets = await cv.detectObjects(vid, 0.46);
             if (!cameraState.active) return;
@@ -3065,19 +3216,21 @@
           }
         }
 
-        cv.drawDetections(
-          overlay,
-          dets,
-          vid.videoWidth,
-          vid.videoHeight,
-          cameraState.facingMode === "user",
-          {
-            hands: cameraState.hands,
-            faceLandmarks: cameraState.faceLandmarks,
-            handGesture: mpRes.handGesture,
-            faceExpression: mpRes.faceExpression,
-          }
-        );
+        if (!cameraState.hudRafId) {
+          cv.drawDetections(
+            overlay,
+            dets,
+            vid.videoWidth,
+            vid.videoHeight,
+            cameraState.facingMode === "user",
+            {
+              hands: cameraState.hands,
+              faceLandmarks: cameraState.faceLandmarks,
+              handGesture: mpRes.handGesture,
+              faceExpression: mpRes.faceExpression,
+            }
+          );
+        }
         renderCameraTags(dets, metrics);
 
         // Process hand & face gesture reactions (Namaste, Wave, Thumbs Up, Peace, Smiling, Serious, Sad, Surprised)
@@ -3232,6 +3385,7 @@
     cameraState.tickCount = 0;
     renderGestureReadouts(null, null);
     renderCameraTags([], null);
+    startCameraHudLoop();
     syncCameraDebug();
 
     // Start Camera ON audio clip first so the 21MB MediaPipe download doesn't starve the 41KB audio clip!
@@ -3261,6 +3415,7 @@
   }
 
   function stopCamera({ silent = false } = {}) {
+    stopCameraHudLoop();
     if (cameraState.detectTimer) {
       clearTimeout(cameraState.detectTimer);
       cameraState.detectTimer = null;
@@ -3273,6 +3428,7 @@
     if (vid) {
       try { vid.pause(); } catch (_) { }
       vid.srcObject = null;
+      vid.style.filter = "";
     }
     const overlay = $("cameraOverlayCanvas");
     if (overlay) {
@@ -3389,6 +3545,7 @@
 
       const vid = $("cameraVideo");
       const cv = window.JarvisCameraVision;
+      if (cv && cv.setHudScanning) cv.setHudScanning(true);
       let dets = cameraState.detections || [];
       let metrics = cameraState.metrics;
       if (cv && vid && vid.videoWidth > 0) {
@@ -3455,7 +3612,10 @@
       const gem = getBrowserGeminiConfig();
       if (cv && gem.key && dataUrl) {
         try {
-          const gemReply = await cv.askGeminiVision(gem.key, gem.model, question, dataUrl, "camera");
+          const gemReply = await cv.askGeminiVision(gem.key, gem.model, question, dataUrl, "camera", {
+            history: staticChatHistory.slice(-4),
+            sensorHints: sceneSummary,
+          });
           if (gemReply) {
             reply = gemReply;
             prov = `gemini/${gem.model}`;
@@ -3485,6 +3645,9 @@
       await deliverCameraLocalReply(reply, expr, prov, card);
       return { ok: true, reply, provider: prov, detected_objects: detectedLabels };
     } finally {
+      if (window.JarvisCameraVision && window.JarvisCameraVision.setHudScanning) {
+        window.JarvisCameraVision.setHudScanning(false);
+      }
       if (mySeq === cameraState.analyzeSeq) {
         cameraState.analyzing = false;
       }
@@ -3600,7 +3763,9 @@
         let prov = "screen-vision";
         const gem = getBrowserGeminiConfig();
         if (cv && gem.key) {
-          const gemReply = await cv.askGeminiVision(gem.key, gem.model, question, dataUrl, "screen");
+          const gemReply = await cv.askGeminiVision(gem.key, gem.model, question, dataUrl, "screen", {
+            sensorHints: sceneSummary,
+          });
           if (gemReply) { reply = gemReply; prov = `gemini/${gem.model}`; }
         }
         if (!reply && cv) {
@@ -3835,10 +4000,24 @@
         const vChoice = $("llmVoiceSelect").value;
         if (vChoice && vChoice !== "cloned") selectFavouriteVoice(vChoice);
       }
-      fb.textContent = saved.key
-        ? "Saved in your browser! Live Camera & Screen Vision will now use Gemini Vision."
-        : "Settings saved! Built-in Live Camera Vision works with zero API keys.";
       $("inputGeminiKey").value = "";
+      if (testConnection) {
+        if (!saved.key) {
+          fb.textContent = "Enter a Gemini API key first to test live Gemini AI (built-in Vision & Web AI already work with zero key!).";
+          fb.classList.add("error");
+          return;
+        }
+        fb.textContent = `Testing live Gemini (${saved.model})...`;
+        const res = window.JarvisCameraVision && window.JarvisCameraVision.testGeminiConnection
+          ? await window.JarvisCameraVision.testGeminiConnection(saved.key, saved.model)
+          : { ok: false, message: "Gemini client unavailable." };
+        fb.textContent = res.message || (res.ok ? "Gemini connected!" : "Gemini test failed.");
+        fb.classList.toggle("error", !res.ok);
+        return;
+      }
+      fb.textContent = saved.key
+        ? "Saved in your browser! Chat, Google Search grounding, and Live Camera/Screen Vision now use Gemini."
+        : "Settings saved! Built-in Live Camera Vision works with zero API keys.";
       return;
     }
 

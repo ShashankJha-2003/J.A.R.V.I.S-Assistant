@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import base64
 import io
+import os
 import time
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 from PIL import Image, ImageGrab
 
 from jarvis.ai.providers import OllamaProvider, resolve_llm_provider
@@ -28,6 +30,142 @@ try:
     import cv2  # type: ignore
 except ImportError:
     cv2 = None
+
+_FACE_CASCADE: Any = None
+_SMILE_CASCADE: Any = None
+_CASCADES_LOADED = False
+
+
+def _ensure_opencv_cascades() -> tuple[Any, Any]:
+    global _FACE_CASCADE, _SMILE_CASCADE, _CASCADES_LOADED
+    if _CASCADES_LOADED:
+        return _FACE_CASCADE, _SMILE_CASCADE
+    _CASCADES_LOADED = True
+    if cv2 is None or not hasattr(cv2, "CascadeClassifier"):
+        return None, None
+    try:
+        cdir = Path(cv2.data.haarcascades)
+        f_path = cdir / "haarcascade_frontalface_default.xml"
+        s_path = cdir / "haarcascade_smile.xml"
+        if f_path.exists():
+            fc = cv2.CascadeClassifier(str(f_path))
+            if not fc.empty():
+                _FACE_CASCADE = fc
+        if s_path.exists():
+            sc = cv2.CascadeClassifier(str(s_path))
+            if not sc.empty():
+                _SMILE_CASCADE = sc
+    except Exception:
+        pass
+    return _FACE_CASCADE, _SMILE_CASCADE
+
+
+def opencv_status() -> dict[str, Any]:
+    """Return live OpenCV runtime diagnostics (compatible with both OpenCV 4.x and 5.x)."""
+    if cv2 is None:
+        return {
+            "available": False,
+            "version": None,
+            "clahe": False,
+            "video_capture": False,
+            "face_detector_yn": False,
+            "face_cascade": False,
+            "smile_cascade": False,
+        }
+    fc, sc = _ensure_opencv_cascades()
+    return {
+        "available": True,
+        "version": str(getattr(cv2, "__version__", "installed")),
+        "clahe": hasattr(cv2, "createCLAHE"),
+        "video_capture": hasattr(cv2, "VideoCapture"),
+        "face_detector_yn": hasattr(cv2, "FaceDetectorYN"),
+        "face_cascade": fc is not None,
+        "smile_cascade": sc is not None,
+    }
+
+
+def enhance_frame_opencv(jpeg_bytes: bytes, *, enhance_low_light: bool = True) -> tuple[bytes, dict[str, Any]]:
+    """Run real OpenCV preprocessing on a camera/screen JPEG before Vision LLM analysis:
+    - Adaptive CLAHE low-light illumination boost on LAB L-channel (when dim or low-contrast)
+    - Gentle low-light gamma lift + unsharp-mask clarity sharpening so faces, gestures, and held objects read cleanly
+    - Laplacian focus sharpness, edge density, brightness telemetry, and optional Haar face/smile detection
+    """
+    info: dict[str, Any] = {
+        "opencv_active": False,
+        "enhanced": False,
+        "brightness": None,
+        "enhanced_brightness": None,
+        "sharpness": None,
+        "focus_quality": None,
+        "edge_density": None,
+        "face_count": 0,
+        "smile_detected": False,
+    }
+    if cv2 is None or not jpeg_bytes:
+        return jpeg_bytes, info
+    try:
+        arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
+        bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if bgr is None or bgr.size == 0:
+            return jpeg_bytes, info
+
+        info["opencv_active"] = True
+        h, w = bgr.shape[:2]
+        info["resolution"] = f"{w}x{h}"
+
+        lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
+        l_ch, a_ch, b_ch = cv2.split(lab)
+        mean_l = float(np.mean(l_ch))
+        std_l = float(np.std(l_ch))
+        info["brightness"] = round(mean_l, 1)
+
+        out_bgr = bgr
+        if enhance_low_light and (mean_l < 118.0 or std_l < 38.0):
+            # Mild shadow gamma lift when very dim, followed by local-contrast CLAHE on LAB L-channel
+            l_work = l_ch
+            if mean_l < 85.0:
+                gamma = 0.72
+                lut = np.clip(((np.arange(256, dtype=np.float32) / 255.0) ** gamma) * 255.0, 0, 255).astype(np.uint8)
+                l_work = cv2.LUT(l_ch, lut)
+            clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
+            l_eq = clahe.apply(l_work)
+            l_blend = cv2.addWeighted(l_eq, 0.75, l_work, 0.25, 0)
+            out_bgr = cv2.cvtColor(cv2.merge((l_blend, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
+            info["enhanced"] = True
+            info["enhanced_brightness"] = round(float(np.mean(l_blend)), 1)
+        else:
+            info["enhanced_brightness"] = info["brightness"]
+
+        # Subtle clarity unsharp mask (helps Gemini read fine details, text, and hand gestures)
+        blur = cv2.GaussianBlur(out_bgr, (0, 0), sigmaX=1.2)
+        out_bgr = cv2.addWeighted(out_bgr, 1.20, blur, -0.20, 0)
+
+        gray = cv2.cvtColor(out_bgr, cv2.COLOR_BGR2GRAY)
+        lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+        info["sharpness"] = round(lap_var, 1)
+        info["focus_quality"] = "sharp" if lap_var >= 110.0 else ("clear" if lap_var >= 35.0 else "soft")
+        edges = cv2.Canny(gray, 70, 150)
+        info["edge_density"] = round(float(np.count_nonzero(edges)) / float(max(1, edges.size)), 4)
+
+        fc, sc = _ensure_opencv_cascades()
+        if fc is not None:
+            faces = fc.detectMultiScale(gray, scaleFactor=1.18, minNeighbors=5, minSize=(42, 42))
+            info["face_count"] = int(len(faces))
+            if sc is not None and len(faces) > 0:
+                for fx, fy, fw, fh in faces[:2]:
+                    lower_face = gray[fy + fh // 2 : fy + fh, fx : fx + fw]
+                    if lower_face.size > 0:
+                        smiles = sc.detectMultiScale(lower_face, scaleFactor=1.5, minNeighbors=16, minSize=(22, 14))
+                        if len(smiles) > 0:
+                            info["smile_detected"] = True
+                            break
+
+        ok, enc = cv2.imencode(".jpg", out_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+        if ok:
+            return enc.tobytes(), info
+        return jpeg_bytes, info
+    except Exception:
+        return jpeg_bytes, info
 
 
 def capture_screen_jpeg(save_dir: Path, max_dim: int = 1280) -> tuple[Path, str, tuple[int, int]]:
@@ -54,25 +192,35 @@ def capture_screen_jpeg(save_dir: Path, max_dim: int = 1280) -> tuple[Path, str,
 
 
 def capture_webcam_jpeg(save_dir: Path) -> tuple[Path, str] | None:
-    """Capture a single webcam snapshot via OpenCV if installed and camera is accessible."""
+    """Capture an OpenCV-enhanced live webcam snapshot (uses fast DirectShow on Windows)."""
     if cv2 is None:
         return None
-    cap = cv2.VideoCapture(0)
+    backend = getattr(cv2, "CAP_DSHOW", 0) if os.name == "nt" else 0
+    cap = cv2.VideoCapture(0, backend) if backend else cv2.VideoCapture(0)
+    if not cap.isOpened() and backend:
+        cap.release()
+        cap = cv2.VideoCapture(0)
     try:
         if not cap.isOpened():
             return None
-        ok, frame = cap.read()
-        if not ok or frame is None:
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 960)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+        frame = None
+        # Warm up 3 frames so auto-exposure settles cleanly
+        for _ in range(3):
+            ok, f = cap.read()
+            if ok and f is not None:
+                frame = f
+        if frame is None:
             return None
-        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        img = Image.fromarray(rgb)
-        img.thumbnail((960, 720), Image.Resampling.LANCZOS)
+        ok_enc, raw_jpg = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+        if not ok_enc:
+            return None
+        enhanced_jpg, _ = enhance_frame_opencv(raw_jpg.tobytes(), enhance_low_light=True)
         save_dir.mkdir(parents=True, exist_ok=True)
         out_path = save_dir / f"vision_cam_{time.strftime('%Y%m%d_%H%M%S')}.jpg"
-        img.save(out_path, format="JPEG", quality=85)
-        buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=85)
-        return out_path, base64.b64encode(buf.getvalue()).decode("ascii")
+        out_path.write_bytes(enhanced_jpg)
+        return out_path, base64.b64encode(enhanced_jpg).decode("ascii")
     finally:
         cap.release()
 
