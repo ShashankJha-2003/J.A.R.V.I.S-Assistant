@@ -11,7 +11,7 @@
   const canvas = $("avatarCanvas");
   const ctx = canvas.getContext("2d");
 
-  const ASSET_VER = "45";
+  const ASSET_VER = "46";
   const DEFAULT_VOICE_ID = "piper:hi_IN-pratham-medium";
   const STATIC_VOICE_KEY = "jarvis_static_voice_uri_v42";
   const STATIC_GEMINI_KEY_STORAGE = "jarvis_browser_gemini_key";
@@ -243,29 +243,50 @@
     };
   });
 
-  // Preload all 72 closed-neutral 360° turntable frames (100% static closed lips at every angle)
-  for (let i = 0; i < TURNTABLE_COUNT; i++) {
+  // Preload 72 closed-neutral 360° turntable frames in staggered low-priority batches
+  // so high-priority voice audio & core expressions never queue behind 72 rotation frames!
+  function loadTurntableFrame(i) {
+    if (avatar.turntable[i]) return;
     const tImg = new Image();
+    try { tImg.fetchPriority = "low"; } catch (_) { }
     tImg.src = `${ASSET_BASE}turntable/frame_${String(i).padStart(2, "0")}.jpg?v=${ASSET_VER}`;
     tImg.onload = () => {
       avatar.turntable[i] = tImg;
       avatar.turntableLoaded++;
     };
   }
+  loadTurntableFrame(0);
+  (function scheduleTurntableBatches() {
+    let cursor = 1;
+    function loadNextBatch() {
+      const end = Math.min(TURNTABLE_COUNT, cursor + 8);
+      for (; cursor < end; cursor++) loadTurntableFrame(cursor);
+      if (cursor < TURNTABLE_COUNT) setTimeout(loadNextBatch, 260);
+    }
+    setTimeout(loadNextBatch, IS_STATIC_DEMO ? 1600 : 300);
+  })();
 
   // Preload all 35 exact chronological 30fps video mouth frames from talking me.mp4
   function preloadMouthSprites(manifest) {
     avatar.mouthManifest = manifest || DEFAULT_MOUTH_MANIFEST;
     const frames = avatar.mouthManifest.frames || DEFAULT_MOUTH_MANIFEST.frames;
-    for (const fi of frames) {
-      if (avatar.mouthSprites[fi]) continue;
-      const img = new Image();
-      img.src = `${ASSET_BASE}mouth_seq/f_${String(fi).padStart(3, "0")}.jpg?v=${ASSET_VER}`;
-      img.onload = () => {
-        avatar.mouthSprites[fi] = img;
-        avatar.mouthLoadedCount++;
-      };
+    let idx = 0;
+    function batch() {
+      const end = Math.min(frames.length, idx + 8);
+      for (; idx < end; idx++) {
+        const fi = frames[idx];
+        if (avatar.mouthSprites[fi]) continue;
+        const img = new Image();
+        try { img.fetchPriority = "low"; } catch (_) { }
+        img.src = `${ASSET_BASE}mouth_seq/f_${String(fi).padStart(3, "0")}.jpg?v=${ASSET_VER}`;
+        img.onload = () => {
+          avatar.mouthSprites[fi] = img;
+          avatar.mouthLoadedCount++;
+        };
+      }
+      if (idx < frames.length) setTimeout(batch, IS_STATIC_DEMO ? 180 : 60);
     }
+    setTimeout(batch, IS_STATIC_DEMO ? 500 : 120);
   }
 
   preloadMouthSprites(DEFAULT_MOUTH_MANIFEST);
@@ -1300,7 +1321,7 @@
     instantPrathamClipsPromise = (async () => {
       const map = new Map();
       try {
-        const r = await fetch(`${ASSET_BASE}voice_samples/clips/manifest.json?v=${ASSET_VER}`);
+        const r = await fetch(`${ASSET_BASE}voice_samples/clips/manifest.json?v=${ASSET_VER}`, { priority: "high" });
         if (r.ok) {
           const obj = await r.json();
           for (const [k, relUrl] of Object.entries(obj || {})) {
@@ -1319,12 +1340,16 @@
     const map = await ensureInstantPrathamClips();
     const url = map.get(normalizeClipKey(text));
     if (!url) return null;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4500);
     try {
-      const r = await fetch(url);
+      const r = await fetch(url, { priority: "high", signal: ctrl.signal });
+      clearTimeout(timer);
       if (!r.ok) return null;
       const blob = await r.blob();
       return blob && blob.size > 1000 ? blob : null;
     } catch (_) {
+      clearTimeout(timer);
       return null;
     }
   }
@@ -4064,7 +4089,7 @@
     };
 
     try {
-      const resp = await fetch(url);
+      const resp = await fetch(url, { priority: "high" });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const blob = await resp.blob();
       if (mySeq !== avatar.speechSeq) return;
@@ -4142,11 +4167,13 @@
       updateVoiceHeaderPills();
       renderVoiceStudio();
 
-      // Pre-warm Pratham (or selected Piper voice) silently in Browser Cache API so replies play immediately!
+      // Pre-warm Pratham (or selected Piper voice) quietly after initial UI & instant clips finish loading
       if (!bridgeAvailable && voiceStudio.activeVoice.startsWith("piper:") && window.JarvisPiperBrowser) {
         const mId = voiceStudio.activeVoice.slice(voiceStudio.activeVoice.indexOf(":") + 1).trim();
         if (window.JarvisPiperBrowser.isSupportedModel(mId)) {
-          window.JarvisPiperBrowser.warmup(mId).catch(() => { });
+          setTimeout(() => {
+            window.JarvisPiperBrowser.warmup(mId).catch(() => { });
+          }, 8000);
         }
       }
       return;
