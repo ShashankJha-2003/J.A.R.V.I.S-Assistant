@@ -11,7 +11,7 @@
   const canvas = $("avatarCanvas");
   const ctx = canvas.getContext("2d");
 
-  const ASSET_VER = "45";
+  const ASSET_VER = "46";
   const DEFAULT_VOICE_ID = "piper:hi_IN-pratham-medium";
   const STATIC_VOICE_KEY = "jarvis_static_voice_uri_v42";
   const STATIC_GEMINI_KEY_STORAGE = "jarvis_browser_gemini_key";
@@ -243,29 +243,50 @@
     };
   });
 
-  // Preload all 72 closed-neutral 360° turntable frames (100% static closed lips at every angle)
-  for (let i = 0; i < TURNTABLE_COUNT; i++) {
+  // Preload 72 closed-neutral 360° turntable frames in staggered low-priority batches
+  // so high-priority voice audio & core expressions never queue behind 72 rotation frames!
+  function loadTurntableFrame(i) {
+    if (avatar.turntable[i]) return;
     const tImg = new Image();
+    try { tImg.fetchPriority = "low"; } catch (_) { }
     tImg.src = `${ASSET_BASE}turntable/frame_${String(i).padStart(2, "0")}.jpg?v=${ASSET_VER}`;
     tImg.onload = () => {
       avatar.turntable[i] = tImg;
       avatar.turntableLoaded++;
     };
   }
+  loadTurntableFrame(0);
+  (function scheduleTurntableBatches() {
+    let cursor = 1;
+    function loadNextBatch() {
+      const end = Math.min(TURNTABLE_COUNT, cursor + 8);
+      for (; cursor < end; cursor++) loadTurntableFrame(cursor);
+      if (cursor < TURNTABLE_COUNT) setTimeout(loadNextBatch, 260);
+    }
+    setTimeout(loadNextBatch, IS_STATIC_DEMO ? 1600 : 300);
+  })();
 
   // Preload all 35 exact chronological 30fps video mouth frames from talking me.mp4
   function preloadMouthSprites(manifest) {
     avatar.mouthManifest = manifest || DEFAULT_MOUTH_MANIFEST;
     const frames = avatar.mouthManifest.frames || DEFAULT_MOUTH_MANIFEST.frames;
-    for (const fi of frames) {
-      if (avatar.mouthSprites[fi]) continue;
-      const img = new Image();
-      img.src = `${ASSET_BASE}mouth_seq/f_${String(fi).padStart(3, "0")}.jpg?v=${ASSET_VER}`;
-      img.onload = () => {
-        avatar.mouthSprites[fi] = img;
-        avatar.mouthLoadedCount++;
-      };
+    let idx = 0;
+    function batch() {
+      const end = Math.min(frames.length, idx + 8);
+      for (; idx < end; idx++) {
+        const fi = frames[idx];
+        if (avatar.mouthSprites[fi]) continue;
+        const img = new Image();
+        try { img.fetchPriority = "low"; } catch (_) { }
+        img.src = `${ASSET_BASE}mouth_seq/f_${String(fi).padStart(3, "0")}.jpg?v=${ASSET_VER}`;
+        img.onload = () => {
+          avatar.mouthSprites[fi] = img;
+          avatar.mouthLoadedCount++;
+        };
+      }
+      if (idx < frames.length) setTimeout(batch, IS_STATIC_DEMO ? 180 : 60);
     }
+    setTimeout(batch, IS_STATIC_DEMO ? 500 : 120);
   }
 
   preloadMouthSprites(DEFAULT_MOUTH_MANIFEST);
@@ -1300,7 +1321,7 @@
     instantPrathamClipsPromise = (async () => {
       const map = new Map();
       try {
-        const r = await fetch(`${ASSET_BASE}voice_samples/clips/manifest.json?v=${ASSET_VER}`);
+        const r = await fetch(`${ASSET_BASE}voice_samples/clips/manifest.json?v=${ASSET_VER}`, { priority: "high" });
         if (r.ok) {
           const obj = await r.json();
           for (const [k, relUrl] of Object.entries(obj || {})) {
@@ -1319,12 +1340,16 @@
     const map = await ensureInstantPrathamClips();
     const url = map.get(normalizeClipKey(text));
     if (!url) return null;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4500);
     try {
-      const r = await fetch(url);
+      const r = await fetch(url, { priority: "high", signal: ctrl.signal });
+      clearTimeout(timer);
       if (!r.ok) return null;
       const blob = await r.blob();
       return blob && blob.size > 1000 ? blob : null;
     } catch (_) {
+      clearTimeout(timer);
       return null;
     }
   }
@@ -2665,10 +2690,6 @@
     pendingFaceExpr: "neutral",
     pendingFaceSince: 0,
     lastMirroredFaceExpr: "neutral",
-    stickyHandBadge: null,
-    stickyHandUntil: 0,
-    stickyFaceBadge: null,
-    stickyFaceUntil: 0,
     lastGlobalReactionAt: 0,
     lastGestureCooldown: {},
     lastFaceCooldown: {},
@@ -2722,11 +2743,11 @@
     cameraDebug.lastFaceExpression = cameraState.faceExpression ? cameraState.faceExpression.expression : null;
     cameraDebug.lastMetrics = cameraState.metrics
       ? {
-          lighting: cameraState.metrics.lighting,
-          centerColor: cameraState.metrics.centerColor,
-          overallTone: cameraState.metrics.overallTone,
-          brightness: cameraState.metrics.brightness,
-        }
+        lighting: cameraState.metrics.lighting,
+        centerColor: cameraState.metrics.centerColor,
+        overallTone: cameraState.metrics.overallTone,
+        brightness: cameraState.metrics.brightness,
+      }
       : null;
     cameraDebug.watchEnabled = cameraState.watchEnabled;
   }
@@ -2735,11 +2756,9 @@
     const faceEl = $("camFaceReadout");
     const handEl = $("camHandReadout");
     if (faceEl) {
-      const displayFace =
-        faceExpr || (cameraState.stickyFaceBadge && performance.now() < cameraState.stickyFaceUntil ? cameraState.stickyFaceBadge : null);
-      if (displayFace) {
-        faceEl.textContent = `${displayFace.emoji} Face: ${displayFace.label}`;
-        faceEl.classList.toggle("active", displayFace.expression !== "neutral");
+      if (faceExpr) {
+        faceEl.textContent = `${faceExpr.emoji} Face: ${faceExpr.label}`;
+        faceEl.classList.toggle("active", faceExpr.expression !== "neutral");
       } else {
         const gSt = window.JarvisCameraVision ? window.JarvisCameraVision.gestureStatus : "idle";
         faceEl.textContent = gSt === "loading" ? "⏳ Face: Loading..." : "😐 Face: Scanning";
@@ -2747,12 +2766,10 @@
       }
     }
     if (handEl) {
-      const displayHand =
-        handGest || (cameraState.stickyHandBadge && performance.now() < cameraState.stickyHandUntil ? cameraState.stickyHandBadge : null);
-      if (displayHand) {
-        handEl.textContent = `${displayHand.emoji} ${displayHand.label}!`;
-        handEl.classList.toggle("namaste", displayHand.gesture === "namaste");
-        handEl.classList.toggle("active", displayHand.gesture !== "namaste");
+      if (handGest) {
+        handEl.textContent = `${handGest.emoji} ${handGest.label}!`;
+        handEl.classList.toggle("namaste", handGest.gesture === "namaste");
+        handEl.classList.toggle("active", handGest.gesture !== "namaste");
       } else {
         handEl.textContent = cameraState.gesturesEnabled ? "✋ Hands: Ready" : "✋ Gestures OFF";
         handEl.classList.remove("active", "namaste");
@@ -2923,20 +2940,10 @@
           cameraState.lastGestureCooldown[gKey] = nowMs;
           cameraState.lastGlobalReactionAt = nowMs;
           cameraState.pendingHandHits = 0;
-          cameraState.stickyHandBadge = handGesture;
-          cameraState.stickyHandUntil = performance.now() + 7000;
-          if (faceExpression) {
-            cameraState.stickyFaceBadge = faceExpression;
-            cameraState.stickyFaceUntil = performance.now() + 7000;
-          }
-          renderGestureReadouts(faceExpression, handGesture);
           cameraDebug.lastReaction = `hand:${gKey}`;
           cameraDebug.reactionCount += 1;
           triggerNod(copy.nod[0], copy.nod[1]);
           await deliverCameraLocalReply(copy.text, copy.expr, `gesture:${gKey}`, copy.card);
-          cameraState.stickyHandUntil = performance.now() + 4500;
-          if (faceExpression) cameraState.stickyFaceUntil = performance.now() + 4500;
-          renderGestureReadouts(faceExpression, handGesture);
           return true;
         }
       }
@@ -2975,15 +2982,10 @@
           if (copy) {
             cameraState.lastFaceCooldown[fKey] = nowMs;
             cameraState.lastGlobalReactionAt = nowMs;
-            cameraState.stickyFaceBadge = faceExpression;
-            cameraState.stickyFaceUntil = performance.now() + 6500;
-            renderGestureReadouts(faceExpression, handGesture);
             cameraDebug.lastReaction = `face:${fKey}`;
             cameraDebug.reactionCount += 1;
             triggerNod(copy.nod[0], copy.nod[1]);
             await deliverCameraLocalReply(copy.text, copy.expr, `face:${fKey}`, copy.card);
-            cameraState.stickyFaceUntil = performance.now() + 4500;
-            renderGestureReadouts(faceExpression, handGesture);
             return true;
           }
         }
@@ -2994,7 +2996,7 @@
 
   window.__JARVIS_CAMERA_TEST_REACT__ = processLiveGestureReactions;
 
-  function scheduleNextCameraTick(delayMs = 340) {
+  function scheduleNextCameraTick(delayMs = 220) {
     if (cameraState.detectTimer) {
       clearTimeout(cameraState.detectTimer);
       cameraState.detectTimer = null;
@@ -3003,7 +3005,7 @@
     cameraState.detectTimer = setTimeout(async () => {
       await runCameraDetectionTick();
       if (cameraState.active) {
-        const nextDelay = cameraState.gesturesEnabled ? 340 : 900;
+        const nextDelay = cameraState.gesturesEnabled ? 220 : 900;
         scheduleNextCameraTick(nextDelay);
       }
     }, delayMs);
@@ -3021,19 +3023,19 @@
       const cv = window.JarvisCameraVision;
       if (cv) {
         const nowMs = performance.now();
-        // 1. Real-time MediaPipe Hand & Face Landmarks (pauses cleanly while avatar speaks for 60fps lip-sync)
+        // 1. Real-time MediaPipe Hand & Face Landmarks (~4.5 FPS)
         let mpRes = {
           hands: cameraState.hands,
           handGesture: cameraState.handGesture,
           faceLandmarks: cameraState.faceLandmarks,
           faceExpression: cameraState.faceExpression,
         };
-        if (cameraState.gesturesEnabled && cv.gestureStatus === "ready" && avatar.state !== "speaking") {
+        if (cameraState.gesturesEnabled && cv.gestureStatus === "ready") {
           mpRes = await cv.analyzeGesturesAndFace(vid, nowMs);
           if (!cameraState.active) return;
           cameraState.hands = mpRes.hands || [];
           cameraState.faceLandmarks = mpRes.faceLandmarks || null;
-        } else if (!cameraState.gesturesEnabled) {
+        } else {
           cameraState.hands = [];
           cameraState.faceLandmarks = null;
           mpRes.handGesture = null;
@@ -3224,7 +3226,7 @@
     renderCameraTags([], null);
     syncCameraDebug();
 
-    // Load MediaPipe Hand+Face Landmarkers immediately (lazy-load COCO-SSD only on Describe / Watch)
+    // Warm up MediaPipe Hand+Face Landmarkers AND TF.js COCO-SSD in parallel
     if (window.JarvisCameraVision) {
       window.JarvisCameraVision.ensureGestureModels().then(() => {
         if (cameraState.active) {
@@ -3232,6 +3234,9 @@
           renderCameraTags(cameraState.detections, cameraState.metrics);
           syncCameraDebug();
         }
+      });
+      window.JarvisCameraVision.ensureModel().then(() => {
+        if (cameraState.active) runCameraDetectionTick();
       });
     }
     scheduleNextCameraTick(180);
@@ -3336,9 +3341,6 @@
   function toggleCameraWatch(force) {
     const next = typeof force === "boolean" ? force : !cameraState.watchEnabled;
     cameraState.watchEnabled = next;
-    if (next && window.JarvisCameraVision) {
-      window.JarvisCameraVision.ensureModel();
-    }
     if ($("btnCamWatch")) {
       $("btnCamWatch").classList.toggle("active", next);
       $("btnCamWatch").textContent = next ? "✨ Watching" : "✨ Watch";
@@ -3384,10 +3386,7 @@
         metrics = cv.analyzeFrameMetrics(vid, cameraState.prevSample);
         cameraState.prevSample = metrics.sample;
         cameraState.metrics = metrics;
-        // Run COCO-SSD object detection on Describe (lazy-loads once if needed, capped at 2.2s so always snappy)
-        if (cv.status === "idle") {
-          cv.ensureModel();
-        }
+        // Run fresh object detection with a tight 1.8s cap so "See & Describe" is ALWAYS snappy
         if (cv.status === "ready") {
           const freshDets = await Promise.race([
             cv.detectObjects(vid, 0.44),
@@ -4090,7 +4089,7 @@
     };
 
     try {
-      const resp = await fetch(url);
+      const resp = await fetch(url, { priority: "high" });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const blob = await resp.blob();
       if (mySeq !== avatar.speechSeq) return;
@@ -4168,11 +4167,13 @@
       updateVoiceHeaderPills();
       renderVoiceStudio();
 
-      // Pre-warm Pratham (or selected Piper voice) silently in Browser Cache API so replies play immediately!
+      // Pre-warm Pratham (or selected Piper voice) quietly after initial UI & instant clips finish loading
       if (!bridgeAvailable && voiceStudio.activeVoice.startsWith("piper:") && window.JarvisPiperBrowser) {
         const mId = voiceStudio.activeVoice.slice(voiceStudio.activeVoice.indexOf(":") + 1).trim();
         if (window.JarvisPiperBrowser.isSupportedModel(mId)) {
-          window.JarvisPiperBrowser.warmup(mId).catch(() => { });
+          setTimeout(() => {
+            window.JarvisPiperBrowser.warmup(mId).catch(() => { });
+          }, 8000);
         }
       }
       return;
