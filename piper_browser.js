@@ -35,6 +35,8 @@
   let ortLoadPromise = null;
   let phonemizeLoadPromise = null;
   const sessionPromises = new Map();
+  const readySessions = new Set();
+  const downloadPct = new Map();
 
   function loadOrt() {
     if (window.ort && window.ort.InferenceSession) return Promise.resolve(window.ort);
@@ -202,16 +204,38 @@
       const [ort, createPiperPhonemize] = await Promise.all([loadOrt(), loadPhonemizer()]);
       const cfgBuf = await fetchCachedArrayBuffer(`${HF_BASE}/${relPath}.json`);
       const modelConfig = JSON.parse(new TextDecoder("utf-8").decode(cfgBuf));
-      const onnxBuf = await fetchCachedArrayBuffer(`${HF_BASE}/${relPath}`, onProgress);
+      const onnxBuf = await fetchCachedArrayBuffer(`${HF_BASE}/${relPath}`, (prog) => {
+        if (prog && typeof prog.pct === "number") downloadPct.set(modelId, prog.pct);
+        if (typeof onProgress === "function") onProgress(prog);
+      });
       const session = await ort.InferenceSession.create(onnxBuf, {
         executionProviders: ["wasm"],
       });
+      downloadPct.set(modelId, 100);
+      readySessions.add(modelId);
       return { ort, createPiperPhonemize, modelConfig, session };
     })();
 
-    promise.catch(() => sessionPromises.delete(modelId));
+    promise.catch(() => {
+      sessionPromises.delete(modelId);
+      readySessions.delete(modelId);
+    });
     sessionPromises.set(modelId, promise);
     return promise;
+  }
+
+  async function isCached(modelId) {
+    const id = String(modelId || "").trim();
+    if (readySessions.has(id)) return true;
+    const relPath = PIPER_PATHS[id];
+    if (!relPath || !("caches" in window)) return false;
+    try {
+      const cache = await caches.open(CACHE_NAME);
+      const hit = await cache.match(`${HF_BASE}/${relPath}`);
+      return Boolean(hit && hit.ok);
+    } catch (_) {
+      return false;
+    }
   }
 
   async function phonemizeChunk(createPiperPhonemize, espeakVoice, text) {
@@ -308,6 +332,17 @@
     isSupportedModel(modelId) {
       return Boolean(PIPER_PATHS[String(modelId || "").trim()]);
     },
+    isReady(modelId) {
+      return readySessions.has(String(modelId || "").trim());
+    },
+    isDownloading(modelId) {
+      const id = String(modelId || "").trim();
+      return sessionPromises.has(id) && !readySessions.has(id);
+    },
+    getProgress(modelId) {
+      return downloadPct.get(String(modelId || "").trim()) || 0;
+    },
+    isCached,
     async warmup(modelId, onProgress) {
       return ensureModel(modelId, onProgress);
     },
