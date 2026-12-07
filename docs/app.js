@@ -11,7 +11,7 @@
   const canvas = $("avatarCanvas");
   const ctx = canvas.getContext("2d");
 
-  const ASSET_VER = "44";
+  const ASSET_VER = "45";
   const DEFAULT_VOICE_ID = "piper:hi_IN-pratham-medium";
   const STATIC_VOICE_KEY = "jarvis_static_voice_uri_v42";
   const STATIC_GEMINI_KEY_STORAGE = "jarvis_browser_gemini_key";
@@ -23,6 +23,12 @@
     lastMime: null,
     lastBlobSize: 0,
     lastError: null,
+    playbackEngine: null,
+    audioCtxState: null,
+    decodedDuration: 0,
+    outputPeak: 0,
+    outputRms: 0,
+    audibleConfirmed: false,
     playCount: 0,
     fallbackCount: 0,
   });
@@ -180,9 +186,13 @@
     pendingToken: null,
     recognition: null,
     audioCtx: null,
+    audioUnlocked: false,
     micAnalyser: null,
     ttsAnalyser: null,
     activeAudioEl: null,
+    activeBufferSource: null,
+    speechSeq: 0,
+    pendingAudioReplay: null,
     freqBins: new Uint8Array(64),
     timeBuf: new Uint8Array(256),
     agcPeakRms: 0.16,
@@ -1185,8 +1195,12 @@
   requestAnimationFrame(render);
 
   // =========================================================================
-  // 7. Neural Audio Playback (Drives Real-Video Lips Strictly While Speaking)
+  // 7. Neural Audio Playback (Globally Unlocked WebAudio BufferSource Engine)
   // =========================================================================
+  function isAudioPlaying() {
+    return Boolean(avatar.activeBufferSource || avatar.activeAudioEl);
+  }
+
   function ensureAudioContext() {
     if (!avatar.audioCtx) {
       const AC = window.AudioContext || window.webkitAudioContext;
@@ -1195,12 +1209,58 @@
     if (avatar.audioCtx.state === "suspended") {
       avatar.audioCtx.resume().catch(() => { });
     }
+    voiceDebug.audioCtxState = avatar.audioCtx.state;
     return avatar.audioCtx;
   }
 
+  function unlockAudioSession() {
+    try {
+      const ac = ensureAudioContext();
+      if (ac.state === "suspended") {
+        ac.resume().catch(() => { });
+      }
+      if (!avatar.audioUnlocked) {
+        const buf = ac.createBuffer(1, 1, 22050);
+        const src = ac.createBufferSource();
+        src.buffer = buf;
+        src.connect(ac.destination);
+        src.start(0);
+        avatar.audioUnlocked = true;
+      }
+      voiceDebug.audioCtxState = ac.state;
+      if ($("btnUnlockAudio")) $("btnUnlockAudio").classList.add("hidden");
+      if (avatar.pendingAudioReplay) {
+        const queued = avatar.pendingAudioReplay;
+        avatar.pendingAudioReplay = null;
+        playAudioBlobReliably(queued.blob, queued.onDone, avatar.speechSeq);
+      }
+    } catch (_) { }
+  }
+  ["pointerdown", "touchstart", "click", "keydown"].forEach((evtName) => {
+    window.addEventListener(evtName, unlockAudioSession, { passive: true, capture: true });
+  });
+  if ($("btnUnlockAudio")) {
+    $("btnUnlockAudio").addEventListener("click", (e) => {
+      e.stopPropagation();
+      unlockAudioSession();
+    });
+  }
+
   function stopBrowserAudio() {
+    avatar.speechSeq += 1;
+    avatar.pendingAudioReplay = null;
+    if (avatar.activeBufferSource) {
+      try {
+        avatar.activeBufferSource.onended = null;
+        avatar.activeBufferSource.stop();
+        avatar.activeBufferSource.disconnect();
+      } catch (_) { }
+      avatar.activeBufferSource = null;
+    }
     if (avatar.activeAudioEl) {
       try {
+        avatar.activeAudioEl.onended = null;
+        avatar.activeAudioEl.onerror = null;
         avatar.activeAudioEl.pause();
         avatar.activeAudioEl.currentTime = 0;
       } catch (_) { }
@@ -1219,6 +1279,162 @@
     }
     avatar.ttsAnalyser = null;
     avatar.pausedForSpeech = false;
+  }
+
+  // Bundled instant genuine Pratham MP3 clips (loads once, ~15KB per clip = <100ms speech on GitHub Pages!)
+  let instantPrathamClips = null;
+  let instantPrathamClipsPromise = null;
+
+  function normalizeClipKey(text) {
+    return String(text || "")
+      .replace(/360°/g, "360 degrees")
+      .replace(/[—–]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+  }
+
+  async function ensureInstantPrathamClips() {
+    if (instantPrathamClips) return instantPrathamClips;
+    if (instantPrathamClipsPromise) return instantPrathamClipsPromise;
+    instantPrathamClipsPromise = (async () => {
+      const map = new Map();
+      try {
+        const r = await fetch(`${ASSET_BASE}voice_samples/clips/manifest.json?v=${ASSET_VER}`);
+        if (r.ok) {
+          const obj = await r.json();
+          for (const [k, relUrl] of Object.entries(obj || {})) {
+            map.set(normalizeClipKey(k), `${ASSET_BASE}${relUrl}?v=${ASSET_VER}`);
+          }
+        }
+      } catch (_) { }
+      instantPrathamClips = map;
+      return map;
+    })();
+    return instantPrathamClipsPromise;
+  }
+  ensureInstantPrathamClips();
+
+  async function fetchInstantPrathamClipBlob(text) {
+    const map = await ensureInstantPrathamClips();
+    const url = map.get(normalizeClipKey(text));
+    if (!url) return null;
+    try {
+      const r = await fetch(url);
+      if (!r.ok) return null;
+      const blob = await r.blob();
+      return blob && blob.size > 1000 ? blob : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function playAudioBlobReliably(audioBlob, onDone, mySeq) {
+    if (!audioBlob || audioBlob.size <= 44) return false;
+    if (mySeq !== avatar.speechSeq) return false;
+
+    const ac = ensureAudioContext();
+    if (ac.state === "suspended") {
+      await Promise.race([
+        ac.resume().catch(() => { }),
+        new Promise((r) => setTimeout(r, 300)),
+      ]);
+    }
+    voiceDebug.audioCtxState = ac.state;
+    if (mySeq !== avatar.speechSeq) return false;
+
+    // Engine 1 (PRIMARY): WebAudio AudioBufferSourceNode -> GainNode(1.0) -> AnalyserNode -> Speakers!
+    // Never blocked by Chrome autoplay after initial gesture, zero MediaElementSource silence bug!
+    if (ac.state === "running") {
+      try {
+        const rawAb = await audioBlob.arrayBuffer();
+        if (mySeq !== avatar.speechSeq) return false;
+        const decoded = await ac.decodeAudioData(rawAb.slice(0));
+        if (mySeq !== avatar.speechSeq) return false;
+
+        // Measure actual PCM audio signal energy to guarantee non-silent audible output
+        const ch0 = decoded.getChannelData(0);
+        let peak = 0;
+        let sq = 0;
+        const step = Math.max(1, Math.floor(ch0.length / 8000));
+        let count = 0;
+        for (let i = 0; i < ch0.length; i += step) {
+          const v = ch0[i];
+          const a = Math.abs(v);
+          if (a > peak) peak = a;
+          sq += v * v;
+          count++;
+        }
+        const rms = Math.sqrt(sq / Math.max(1, count));
+        voiceDebug.decodedDuration = Math.round(decoded.duration * 100) / 100;
+        voiceDebug.outputPeak = Math.round(peak * 10000) / 10000;
+        voiceDebug.outputRms = Math.round(rms * 10000) / 10000;
+
+        if (peak < 0.005 || decoded.duration < 0.08) {
+          voiceDebug.lastError = "decoded-audio-silent";
+          return false;
+        }
+
+        const src = ac.createBufferSource();
+        src.buffer = decoded;
+        const gain = ac.createGain();
+        gain.gain.value = 1.0;
+        const analyser = ac.createAnalyser();
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.50;
+        src.connect(gain);
+        gain.connect(analyser);
+        analyser.connect(ac.destination);
+
+        avatar.activeBufferSource = src;
+        avatar.ttsAnalyser = analyser;
+        avatar.timeBuf = new Uint8Array(analyser.fftSize);
+        voiceDebug.playbackEngine = "webaudio-buffer";
+        voiceDebug.audibleConfirmed = true;
+        voiceDebug.lastError = null;
+        if ($("btnUnlockAudio")) $("btnUnlockAudio").classList.add("hidden");
+
+        src.onended = () => {
+          if (avatar.activeBufferSource === src) {
+            avatar.activeBufferSource = null;
+          }
+          onDone();
+        };
+        src.start(0);
+        return true;
+      } catch (err) {
+        voiceDebug.lastError = `webaudio-decode: ${String(err)}`;
+      }
+    }
+
+    // Engine 2 (SECONDARY): Direct unrouted HTMLAudioElement (never piped into a suspended AudioContext!)
+    try {
+      const blobUrl = URL.createObjectURL(audioBlob);
+      avatar.activeAudioBlobUrl = blobUrl;
+      const audio = new Audio(blobUrl);
+      audio.volume = 1.0;
+      audio.muted = false;
+      avatar.activeAudioEl = audio;
+      avatar.ttsAnalyser = null;
+      audio.onended = onDone;
+      audio.onerror = () => onDone();
+      await audio.play();
+      voiceDebug.playbackEngine = "html-audio";
+      voiceDebug.audibleConfirmed = true;
+      voiceDebug.lastError = null;
+      if ($("btnUnlockAudio")) $("btnUnlockAudio").classList.add("hidden");
+      return true;
+    } catch (err2) {
+      const errStr = String(err2 || "");
+      voiceDebug.lastError = `html-audio-play: ${errStr}`;
+      voiceDebug.audibleConfirmed = false;
+      // If browser blocked autoplay before user's first tap, queue instant replay on first click!
+      if (/NotAllowedError|autoplay|user\s+didn't\s+interact/i.test(errStr)) {
+        avatar.pendingAudioReplay = { blob: audioBlob, onDone };
+        if ($("btnUnlockAudio")) $("btnUnlockAudio").classList.remove("hidden");
+      }
+      return false;
+    }
   }
 
   function base64ToAudioBlob(base64Str, mimeType = "audio/mpeg") {
@@ -1245,7 +1461,7 @@
     if (IS_STATIC_DEMO && Date.now() < localBridgeRetryAfter) return null;
     const url = IS_STATIC_DEMO ? `${LOCAL_TTS_ORIGIN}/api/voices/preview` : "/api/voices/preview";
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), IS_STATIC_DEMO ? 1800 : 20000);
+    const timer = setTimeout(() => ctrl.abort(), IS_STATIC_DEMO ? 1000 : 20000);
     try {
       const resp = await fetch(url, {
         method: "POST",
@@ -1308,6 +1524,7 @@
   async function speakInBrowser(text, base64Audio, expression, audioMime = "audio/mpeg", prebuiltBlob = null, explicitVoiceId = null) {
     if (!avatar.speakEnabled || !text) return;
     stopBrowserAudio();
+    const mySeq = avatar.speechSeq;
     avatar.pausedForSpeech = true;
     avatar.agcPeakRms = 0.16;
     avatar.videoLips.reelPos = 0;
@@ -1320,8 +1537,10 @@
     voiceDebug.activeVoice = activeId;
 
     const onDone = () => {
+      if (mySeq !== avatar.speechSeq) return;
       avatar.ttsAnalyser = null;
       avatar.activeAudioEl = null;
+      avatar.activeBufferSource = null;
       if (avatar.activeAudioBlobUrl) {
         try { URL.revokeObjectURL(avatar.activeAudioBlobUrl); } catch (_) { }
         avatar.activeAudioBlobUrl = null;
@@ -1344,7 +1563,7 @@
       }
     }
 
-    // If caller didn't pre-attach audio (GitHub Pages replies, reminders, alerts), synthesize STRICTLY in the active selected voice!
+    // If caller didn't pre-attach audio (GitHub Pages replies, gestures, reminders), synthesize audibly with ZERO multi-minute stalls!
     if (!audioBlob) {
       const meta = voiceStudio.voices.find((v) => v.id === activeId);
       if (meta && meta._browserVoice) {
@@ -1352,107 +1571,94 @@
         voiceDebug.lastSource = "browser-explicit";
         voiceDebug.lastMime = "speech-synthesis";
         voiceDebug.lastBlobSize = 0;
+        voiceDebug.playbackEngine = "speech-synthesis";
+        voiceDebug.audibleConfirmed = true;
         voiceDebug.playCount++;
         speakFallbackSynth(text, onDone, meta._browserVoice);
         return;
       }
 
-      // 1. Try backend/local server first (localhost always, GitHub Pages if local server is running)
-      const liveSynth = await synthesizeViaBackend(text, activeId);
-      if (liveSynth && liveSynth.audio_base64) {
-        finalMime = liveSynth.mime || "audio/mpeg";
-        audioBlob = base64ToAudioBlob(liveSynth.audio_base64, finalMime);
-        sourceLabel = IS_STATIC_DEMO ? "local-bridge" : "backend-api";
-      }
-
-      // 2. Native in-browser Piper WebAssembly (100% client-side Pratham/Rohan/Priyamvada on GitHub Pages — zero backend needed!)
-      if (!audioBlob && activeId.startsWith("piper:")) {
-        const wasmBlob = await synthesizePiperInBrowser(activeId, text);
-        if (wasmBlob && wasmBlob.size > 44) {
-          audioBlob = wasmBlob;
-          finalMime = "audio/wav";
-          sourceLabel = "piper-wasm";
+      // 1. Instant bundled genuine Pratham MP3 clip (<80ms on BOTH Localhost + GitHub Pages for camera, gestures & greetings!)
+      if (!audioBlob && activeId === DEFAULT_VOICE_ID) {
+        const clipBlob = await fetchInstantPrathamClipBlob(text);
+        if (mySeq !== avatar.speechSeq) return;
+        if (clipBlob && clipBlob.size > 1000) {
+          audioBlob = clipBlob;
+          finalMime = "audio/mpeg";
+          sourceLabel = "pratham-clip";
         }
       }
 
-      // 3. If user picked a server-only voice on GitHub Pages with no local server, fall back to neural Pratham WASM before browser TTS
-      if (!audioBlob && IS_STATIC_DEMO && !activeId.startsWith("piper:")) {
-        const defaultWasmBlob = await synthesizePiperInBrowser(DEFAULT_VOICE_ID, text);
-        if (defaultWasmBlob && defaultWasmBlob.size > 44) {
-          audioBlob = defaultWasmBlob;
-          finalMime = "audio/wav";
-          sourceLabel = "piper-wasm-default";
+      // 2. Try backend/local server for any dynamic reply (localhost always; GitHub Pages fast 1s check if local PC server is running)
+      if (!audioBlob) {
+        const liveSynth = await synthesizeViaBackend(text, activeId);
+        if (mySeq !== avatar.speechSeq) return;
+        if (liveSynth && liveSynth.audio_base64) {
+          finalMime = liveSynth.mime || "audio/mpeg";
+          audioBlob = base64ToAudioBlob(liveSynth.audio_base64, finalMime);
+          sourceLabel = IS_STATIC_DEMO ? "local-bridge" : "backend-api";
+        }
+      }
+
+      // 3. Native in-browser Piper WebAssembly (ONLY block if already loaded/cached; never stall 3+ minutes on cold 63MB HF download!)
+      if (!audioBlob && activeId.startsWith("piper:") && window.JarvisPiperBrowser) {
+        const mId = activeId.slice(activeId.indexOf(":") + 1).trim();
+        const readyNow = window.JarvisPiperBrowser.isReady(mId) || (await window.JarvisPiperBrowser.isCached(mId));
+        if (mySeq !== avatar.speechSeq) return;
+        if (readyNow) {
+          const wasmBlob = await synthesizePiperInBrowser(activeId, text);
+          if (mySeq !== avatar.speechSeq) return;
+          if (wasmBlob && wasmBlob.size > 44) {
+            audioBlob = wasmBlob;
+            finalMime = "audio/wav";
+            sourceLabel = "piper-wasm";
+          }
+        } else {
+          // Kick off silent background caching so future replies use genuine Pratham ONNX automatically!
+          window.JarvisPiperBrowser.warmup(mId).catch(() => { });
+        }
+      }
+
+      // 4. If user picked a server-only voice on GitHub Pages with no local server, use cached Pratham WASM if ready
+      if (!audioBlob && IS_STATIC_DEMO && !activeId.startsWith("piper:") && window.JarvisPiperBrowser) {
+        const defId = DEFAULT_VOICE_ID.slice(DEFAULT_VOICE_ID.indexOf(":") + 1).trim();
+        const defReady = window.JarvisPiperBrowser.isReady(defId) || (await window.JarvisPiperBrowser.isCached(defId));
+        if (mySeq !== avatar.speechSeq) return;
+        if (defReady) {
+          const defaultWasmBlob = await synthesizePiperInBrowser(DEFAULT_VOICE_ID, text);
+          if (mySeq !== avatar.speechSeq) return;
+          if (defaultWasmBlob && defaultWasmBlob.size > 44) {
+            audioBlob = defaultWasmBlob;
+            finalMime = "audio/wav";
+            sourceLabel = "piper-wasm-default";
+          }
+        } else {
+          window.JarvisPiperBrowser.warmup(defId).catch(() => { });
         }
       }
     }
+
+    if (mySeq !== avatar.speechSeq) return;
 
     if (audioBlob && audioBlob.size > 44) {
       voiceDebug.lastVoiceId = activeId;
       voiceDebug.lastSource = sourceLabel || "audio-blob";
       voiceDebug.lastMime = finalMime;
       voiceDebug.lastBlobSize = audioBlob.size;
-      voiceDebug.lastError = null;
       voiceDebug.playCount++;
 
-      try {
-        const blobUrl = URL.createObjectURL(audioBlob);
-        avatar.activeAudioBlobUrl = blobUrl;
-        const audio = new Audio(blobUrl);
-        avatar.activeAudioEl = audio;
-        try {
-          const ac = ensureAudioContext();
-          if (ac.state === "suspended") {
-            await Promise.race([
-              ac.resume().catch(() => { }),
-              new Promise((r) => setTimeout(r, 250)),
-            ]);
-          }
-          if (ac.state === "running") {
-            const src = ac.createMediaElementSource(audio);
-            const analyser = ac.createAnalyser();
-            analyser.fftSize = 256;
-            analyser.smoothingTimeConstant = 0.50;
-            src.connect(analyser);
-            analyser.connect(ac.destination);
-            avatar.ttsAnalyser = analyser;
-            avatar.timeBuf = new Uint8Array(analyser.fftSize);
-          } else {
-            avatar.ttsAnalyser = null;
-          }
-        } catch (_) {
-          avatar.ttsAnalyser = null;
-        }
-        audio.onended = onDone;
-        audio.onerror = () => onDone();
-        await Promise.race([
-          audio.play(),
-          new Promise((r) => setTimeout(r, 3000)),
-        ]);
+      const played = await playAudioBlobReliably(audioBlob, onDone, mySeq);
+      if (played || avatar.pendingAudioReplay) {
         return;
-      } catch (err) {
-        voiceDebug.lastError = `audio-play: ${String(err)}`;
-        console.warn("Selected-voice audio playback failed:", err);
-        // Retry once with a plain unrouted Audio element so we NEVER silently swap to browser TTS!
-        try {
-          const retryUrl = URL.createObjectURL(audioBlob);
-          if (avatar.activeAudioBlobUrl) {
-            try { URL.revokeObjectURL(avatar.activeAudioBlobUrl); } catch (_) { }
-          }
-          avatar.activeAudioBlobUrl = retryUrl;
-          const plainAudio = new Audio(retryUrl);
-          avatar.activeAudioEl = plainAudio;
-          plainAudio.onended = onDone;
-          plainAudio.onerror = onDone;
-          await plainAudio.play();
-          return;
-        } catch (err2) {
-          voiceDebug.lastError = `plain-audio-play: ${String(err2)}`;
-        }
       }
     }
 
+    if (mySeq !== avatar.speechSeq) return;
     voiceDebug.lastVoiceId = activeId;
     voiceDebug.lastSource = "browser-fallback";
+    voiceDebug.playbackEngine = "speech-synthesis";
+    voiceDebug.audibleConfirmed = "speechSynthesis" in window;
+    voiceDebug.playCount++;
     voiceDebug.fallbackCount++;
     speakFallbackSynth(text, onDone);
   }
@@ -1517,11 +1723,13 @@
       const preferred = explicitVoice || pickIndianMaleBrowserVoice(isHindi);
       utter.lang = (preferred && preferred.lang) || (isHindi ? "hi-IN" : "en-IN");
       if (preferred) utter.voice = preferred;
+      utter.volume = 1.0;
       utter.rate = rateOverride != null ? rateOverride : 0.98;
       utter.pitch = pitchOverride != null ? pitchOverride : 0.92;
       utter.onend = onDone;
       utter.onerror = onDone;
       window.speechSynthesis.speak(utter);
+      try { window.speechSynthesis.resume(); } catch (_) { }
     } catch (_) {
       onDone();
     }
@@ -1842,7 +2050,7 @@
           applyStatus(payload);
           break;
         case "state_changed":
-          if (avatar.activeAudioEl && payload.state === "idle") break;
+          if (isAudioPlaying() && payload.state === "idle") break;
           setState(payload.state);
           if (payload.state === "listening") setExpression("listening", 0);
           else if (payload.state === "processing") setExpression("thinking", 0);
@@ -2690,7 +2898,7 @@
     syncCameraDebug();
 
     if (!cameraState.gesturesEnabled || cameraState.analyzing) return false;
-    const isBusy = !forceImmediate && (avatar.state !== "idle" || Boolean(avatar.activeAudioEl));
+    const isBusy = !forceImmediate && (avatar.state !== "idle" || isAudioPlaying());
     const isHindiMode = avatar.sttLang === "hi-IN";
 
     // 1. Hand Gestures (highest priority: Namaste, Wave, Thumbs Up, Peace)
@@ -2872,7 +3080,7 @@
           cameraState.watchEnabled &&
           !cameraState.analyzing &&
           avatar.state === "idle" &&
-          !avatar.activeAudioEl &&
+          !isAudioPlaying() &&
           performance.now() - cameraState.lastWatchSpokenAt > 14000
         ) {
           const nonPerson = Array.from(new Set(dets.filter((d) => d.label !== "person").map((d) => d.label)));
@@ -3860,6 +4068,7 @@
 
   async function playUrlWithLipSync(url, text, expression = "smiling", onEndedCb = null) {
     stopBrowserAudio();
+    const mySeq = avatar.speechSeq;
     avatar.pausedForSpeech = true;
     avatar.agcPeakRms = 0.16;
     avatar.videoLips.reelPos = 0;
@@ -3869,8 +4078,10 @@
     setState("speaking");
 
     const onDone = () => {
+      if (mySeq !== avatar.speechSeq) return;
       avatar.ttsAnalyser = null;
       avatar.activeAudioEl = null;
+      avatar.activeBufferSource = null;
       avatar.pausedForSpeech = false;
       avatar.exprHoldUntil = performance.now() + 2400;
       if (avatar.state === "speaking") setState("idle");
@@ -3879,24 +4090,17 @@
     };
 
     try {
-      const audio = new Audio(url);
-      audio.crossOrigin = "anonymous";
-      avatar.activeAudioEl = audio;
-      const ac = ensureAudioContext();
-      const src = ac.createMediaElementSource(audio);
-      const analyser = ac.createAnalyser();
-      analyser.fftSize = 256;
-      analyser.smoothingTimeConstant = 0.50;
-      src.connect(analyser);
-      analyser.connect(ac.destination);
-      avatar.ttsAnalyser = analyser;
-      avatar.timeBuf = new Uint8Array(analyser.fftSize);
-      audio.onended = onDone;
-      audio.onerror = () => speakFallbackSynth(text, onDone);
-      await audio.play();
-    } catch (_) {
-      speakFallbackSynth(text, onDone);
-    }
+      const resp = await fetch(url);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      if (mySeq !== avatar.speechSeq) return;
+      voiceDebug.lastSource = "sample-url";
+      voiceDebug.lastBlobSize = blob.size;
+      voiceDebug.playCount++;
+      const played = await playAudioBlobReliably(blob, onDone, mySeq);
+      if (played || avatar.pendingAudioReplay) return;
+    } catch (_) { }
+    if (mySeq === avatar.speechSeq) speakFallbackSynth(text, onDone);
   }
 
   async function loadAllVoices() {
@@ -4039,9 +4243,10 @@
           wasmBlob,
           voiceId
         );
-        if (avatar.activeAudioEl) {
-          const prevEnded = avatar.activeAudioEl.onended;
-          avatar.activeAudioEl.onended = () => {
+        const activeSrc = avatar.activeBufferSource || avatar.activeAudioEl;
+        if (activeSrc) {
+          const prevEnded = activeSrc.onended;
+          activeSrc.onended = () => {
             voiceStudio.playingId = null;
             renderVoiceStudio();
             if (prevEnded) prevEnded();
@@ -4094,9 +4299,10 @@
         renderVoiceStudio();
         $("liveJarvis").textContent = `🎧 ${meta ? `${meta.flag} ${meta.name}` : voiceId}: "${res.text}"`;
         await speakInBrowser(res.text, res.audio_base64, "smiling", res.mime || "audio/mpeg");
-        if (avatar.activeAudioEl) {
-          const prevEnded = avatar.activeAudioEl.onended;
-          avatar.activeAudioEl.onended = () => {
+        const activeSrc = avatar.activeBufferSource || avatar.activeAudioEl;
+        if (activeSrc) {
+          const prevEnded = activeSrc.onended;
+          activeSrc.onended = () => {
             voiceStudio.playingId = null;
             renderVoiceStudio();
             if (prevEnded) prevEnded();
@@ -4166,8 +4372,17 @@
           : `Selected ${meta ? meta.name : voiceId} as your favourite voice!`;
       $("liveJarvis").textContent = confirmMsg;
       if (avatar.speakEnabled) {
-        if (isPiperWasm) {
-          await speakInBrowser(confirmMsg, null, "happy", "audio/wav", null, voiceId);
+        if (isPiperWasm && window.JarvisPiperBrowser) {
+          const mId = voiceId.slice(voiceId.indexOf(":") + 1).trim();
+          const ready = window.JarvisPiperBrowser.isReady(mId) || (await window.JarvisPiperBrowser.isCached(mId));
+          if (ready) {
+            await speakInBrowser(confirmMsg, null, "happy", "audio/wav", null, voiceId);
+          } else if (isNeuralSample) {
+            window.JarvisPiperBrowser.warmup(mId).catch(() => { });
+            await playUrlWithLipSync(`${meta.sample_url}?v=${ASSET_VER}`, confirmMsg, "happy");
+          } else {
+            await speakInBrowser(confirmMsg, null, "happy", "audio/wav", null, voiceId);
+          }
         } else if (isNeuralSample) {
           await playUrlWithLipSync(`${meta.sample_url}?v=${ASSET_VER}`, confirmMsg, "happy");
         } else {

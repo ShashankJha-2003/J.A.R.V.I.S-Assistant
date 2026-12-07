@@ -23,7 +23,9 @@ captures/
 *.sqlite3
 *.mp3
 !jarvis/web/static/voice_samples/*.mp3
+!jarvis/web/static/voice_samples/clips/*.mp3
 !docs/voice_samples/*.mp3
+!docs/voice_samples/clips/*.mp3
 *.wav
 *.log
 
